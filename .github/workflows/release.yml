@@ -1,6 +1,8 @@
 name: Apps bauen
 on:
   push:
+    branches: [main]
+    paths: ['package.json']
     tags: ['v*']
   workflow_dispatch:
 permissions:
@@ -40,7 +42,6 @@ jobs:
           name: windows
           path: dist/*.exe
   release:
-    if: startsWith(github.ref, 'refs/tags/')
     needs: [mac, windows]
     runs-on: ubuntu-latest
     steps:
@@ -48,7 +49,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: out
-      - name: Release veröffentlichen
+      - name: Release veröffentlichen (Version aus package.json, nur wenn noch nicht vorhanden)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/mac/*.dmg out/windows/*.exe --title "Schwärzen $GITHUB_REF_NAME" --notes-file INSTALLATION.md
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release $TAG gibt es schon"; exit 0; fi
+          gh release create "$TAG" out/mac/*.dmg out/windows/*.exe --target "$GITHUB_SHA" --title "Schwärzen $TAG" --notes-file INSTALLATION.md

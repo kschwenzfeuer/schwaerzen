@@ -12,7 +12,7 @@ npm run dist     # baut dist/Schwaerzen-<version>.dmg
 ```
 
 ## Neue Version veröffentlichen
-Version in `package.json` erhöhen, dann einen Tag pushen, z. B. `git tag v1.0.1 && git push --tags`.
+Version in `package.json` erhöhen und auf `main` pushen. GitHub setzt den Tag (z. B. `v1.1.1`) dann selbst.
 GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Release.
 
 ## Aufbau
