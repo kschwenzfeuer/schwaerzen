@@ -1,5 +1,6 @@
 // Schwärzen – eigenständige Mac-App (Electron). Alles läuft lokal, es gibt keine Netzwerkzugriffe.
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, nativeTheme } = require('electron');
+const isMac = process.platform === 'darwin';
 const path = require('path');
 const fs = require('fs');
 
@@ -8,9 +9,10 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 840, minWidth: 760, minHeight: 540,
     title: 'Schwärzen',
-    titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 },
-    vibrancy: 'sidebar', visualEffectState: 'followWindow',
-    backgroundColor: '#00000000',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    ...(isMac
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 }, vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000' }
+      : { backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e20' : '#e8e8eb', autoHideMenuBar: false }),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, nodeIntegration: false }
   });
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
@@ -40,7 +42,8 @@ ipcMain.handle('menu', (e, tpl) => {
     if (i.submenu) o.submenu = map(i.submenu);
     return o;
   });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, ...(tpl ? map(tpl) : []), { role: 'windowMenu' }]));
+  const items = tpl ? map(tpl) : [];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(isMac ? [{ role: 'appMenu' }, ...items, { role: 'windowMenu' }] : [...items, { label: 'Hilfe', submenu: [{ role: 'about', label: 'Über Schwärzen' }, { role: 'quit', label: 'Beenden' }] }]));
 });
 
 app.whenReady().then(createWindow);

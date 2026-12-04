@@ -3,6 +3,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
+const path = require('path');
+const ALLOWED = {
+  '/usr/bin/osascript': '/usr/bin/osascript',
+  '/usr/bin/sips': '/usr/bin/sips',
+  'powershell.exe': path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+};
 
 const procs = {};
 let pid = 0;
@@ -15,8 +21,9 @@ contextBridge.exposeInMainWorld('__native', {
   rm: (p, o) => fs.promises.rm(p, o || {}).then(() => {}),
   // Nur feste Systemprogramme dürfen gestartet werden
   spawn: (cmd, args, on) => {
-    if (!['/usr/bin/osascript', '/usr/bin/sips'].includes(cmd)) throw new Error('Nicht erlaubt: ' + cmd);
-    const c = cp.spawn(cmd, args || []);
+    const exe = ALLOWED[cmd];
+    if (!exe) throw new Error('Nicht erlaubt: ' + cmd);
+    const c = cp.spawn(exe, args || [], { windowsHide: true });
     const id = ++pid; procs[id] = c;
     c.stdout.setEncoding('utf8'); c.stderr.setEncoding('utf8');
     c.stdout.on('data', d => on('stdout', d));

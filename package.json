@@ -1,14 +1,15 @@
 {
   "name": "schwaerzen",
   "productName": "Schwärzen",
-  "version": "1.0.0",
-  "description": "PDFs und Bilder lokal schwärzen – mit Texterkennung und Namenserkennung von macOS, ganz ohne Internet.",
+  "version": "1.1.0",
+  "description": "PDFs und Bilder lokal schwärzen – mit Texterkennung von macOS bzw. Windows, ganz ohne Internet.",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "build:app": "electron-builder --mac dir --universal",
-    "dist": "npm run build:app && bash scripts/make-dmg.sh"
+    "dist": "npm run build:app && bash scripts/make-dmg.sh",
+    "dist:win": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
     "electron": "33.2.1",
@@ -17,13 +18,42 @@
   "build": {
     "appId": "de.schwaerzen.app",
     "productName": "Schwärzen",
-    "files": ["main.js", "preload.js", "app/**"],
+    "files": [
+      "main.js",
+      "preload.js",
+      "app/**"
+    ],
     "icon": "build/icon.png",
-    "electronLanguages": ["de", "en"],
+    "electronLanguages": [
+      "de",
+      "en"
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "identity": null,
-      "extendInfo": { "CFBundleDevelopmentRegion": "de", "CFBundleLocalizations": ["de"] }
+      "extendInfo": {
+        "CFBundleDevelopmentRegion": "de",
+        "CFBundleLocalizations": [
+          "de"
+        ]
+      }
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Schwaerzen-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "Schwärzen",
+      "createDesktopShortcut": true
     }
   }
 }
