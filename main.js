@@ -1,0 +1,48 @@
+// Schwärzen – eigenständige Mac-App (Electron). Alles läuft lokal, es gibt keine Netzwerkzugriffe.
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+let win;
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280, height: 840, minWidth: 760, minHeight: 540,
+    title: 'Schwärzen',
+    titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 },
+    vibrancy: 'sidebar', visualEffectState: 'followWindow',
+    backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, nodeIntegration: false }
+  });
+  win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  // Links extern öffnen, nie im App-Fenster navigieren
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https:/.test(url)) shell.openExternal(url); } });
+}
+
+// Keine Verbindungen ins Internet
+app.on('web-contents-created', (_e, wc) => {
+  wc.session.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|blob|devtools|chrome-extension):/.test(d.url) }));
+});
+
+ipcMain.handle('save', async (e, name, data) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const r = await dialog.showSaveDialog(w, { defaultPath: path.join(app.getPath('downloads'), name) });
+  if (r.canceled || !r.filePath) return { canceled: true };
+  await fs.promises.writeFile(r.filePath, Buffer.from(data));
+  return { ok: true, path: r.filePath };
+});
+
+ipcMain.handle('menu', (e, tpl) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  const map = t => t.map(i => {
+    const o = { ...i };
+    if (i.id) { const id = i.id; o.click = () => w.webContents.send('menu-click', id); }
+    if (i.submenu) o.submenu = map(i.submenu);
+    return o;
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, ...(tpl ? map(tpl) : []), { role: 'windowMenu' }]));
+});
+
+app.whenReady().then(createWindow);
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+app.on('window-all-closed', () => app.quit());
