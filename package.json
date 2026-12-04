@@ -7,9 +7,9 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "build:app": "electron-builder --mac dir --universal",
+    "build:app": "electron-builder --mac dir --universal --publish never",
     "dist": "npm run build:app && bash scripts/make-dmg.sh",
-    "dist:win": "electron-builder --win nsis --x64"
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
     "electron": "33.2.1",
