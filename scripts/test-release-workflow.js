@@ -10,6 +10,12 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
 
+// `npm test` (node --test) führt alle scripts/test-*.js mit aus, auch im Job windows; dort fehlen die Werkzeuge.
+if (process.platform === 'win32') {
+  console.log('test-release-workflow: unter Windows übersprungen (läuft im Job mac und lokal auf dem Mac)');
+  process.exit(0);
+}
+
 // Fehlt ein Werkzeug, klar abbrechen statt mit Folgefehlern (nichts nachinstallieren).
 const missing = ['ruby', 'bash', 'sha256sum', 'shasum'].filter((t) => spawnSync(t, ['--version'], { stdio: 'ignore' }).error);
 if (missing.length) {

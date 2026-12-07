@@ -20,4 +20,6 @@ GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Re
 - `app/shim.js` – lokale Schnittstellen für Speichern, Dateien und macOS-Werkzeuge
 - `app/vendor/` – pdf.js 3.11.174 und jsPDF 2.5.1 (mitgeliefert, kein CDN)
 - `main.js`, `preload.js` – Electron-Fenster, Speichern-Dialog, Aufruf von `osascript` (Vision/NaturalLanguage) und `sips` auf dem Mac bzw. `powershell.exe` (Windows.Media.Ocr) unter Windows
+- `native-tools.js` – dieselben Systemwerkzeuge im Main-Prozess, mit Eingabeprüfung und eigenem Temp-Verzeichnis je Aufruf; Tests: `npm test`
+- `scripts/ocr-mac.js` – Mac-Helper für Texterkennung und Namenserkennung (im Build unter `helpers/`)
 - `scripts/ocr-windows.ps1` – Windows-Texterkennung (auch in `app/index.html` eingebettet), Test: `scripts/test-ocr-windows.ps1`

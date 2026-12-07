@@ -3,6 +3,14 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell, nativeTheme } = requir
 const isMac = process.platform === 'darwin';
 const path = require('path');
 const fs = require('fs');
+const { createTools, isAppFrame } = require('./native-tools');
+
+const APP_PAGE = path.join(__dirname, 'app', 'index.html');
+// Texterkennung, Namenserkennung, HEIC: feste Programme, Helper aus Contents/Resources/helpers bzw. resources\helpers
+const tools = createTools({
+  platform: process.platform,
+  helperDir: app.isPackaged ? path.join(process.resourcesPath, 'helpers') : path.join(__dirname, 'scripts')
+});
 
 let win;
 function createWindow() {
@@ -15,7 +23,7 @@ function createWindow() {
       : { backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e20' : '#e8e8eb', autoHideMenuBar: false }),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, nodeIntegration: false }
   });
-  win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  win.loadFile(APP_PAGE);
   // Links extern öffnen, nie im App-Fenster navigieren
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https:/.test(url)) shell.openExternal(url); } });
@@ -46,6 +54,16 @@ ipcMain.handle('menu', (e, tpl) => {
   Menu.setApplicationMenu(Menu.buildFromTemplate(isMac ? [{ role: 'appMenu' }, ...items, { role: 'windowMenu' }] : [...items, { label: 'Hilfe', submenu: [{ role: 'about', label: 'Über Schwärzen' }, { role: 'quit', label: 'Beenden' }] }]));
 });
 
-app.whenReady().then(createWindow);
+// Systemwerkzeuge nur für die App-Seite im Hauptframe des App-Fensters; Antwort { ok: true, result } bzw. { error }.
+const fromApp = e => isAppFrame(e, win && !win.isDestroyed() ? win.webContents : null, APP_PAGE);
+for (const [channel, run] of [['tools:ocr', b => tools.ocr(b)], ['tools:ner', t => tools.ner(t)], ['tools:heic', b => tools.heicToJpeg(b)]]) {
+  ipcMain.handle(channel, async (e, input) => {
+    if (!fromApp(e)) return { error: 'Nicht erlaubt' };
+    try { return { ok: true, result: await run(input) }; } catch (err) { return { error: String((err && err.message) || err) }; }
+  });
+}
+
+app.whenReady().then(() => { tools.sweep(); createWindow(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => tools.dispose());

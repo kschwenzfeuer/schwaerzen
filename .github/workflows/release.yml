@@ -24,6 +24,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
+      # Tests (node --test) samt Texterkennung, Namenserkennung und HEIC mit den echten Systemwerkzeugen
+      - name: Tests
+        run: npm test
+        env:
+          SCHWAERZEN_NATIVE_TESTS: '1'
       - name: package-lock.json prüfen
         run: node scripts/test-lockfile.js
       # Der Job release läuft nur beim echten Release und ist danach nicht korrigierbar (Immutable Releases);
@@ -54,6 +59,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
+      # Tests (node --test) samt Windows-Texterkennung; fehlt sie auf dem Runner, gilt der Test als übersprungen
+      - name: Tests
+        run: npm test
+        env:
+          SCHWAERZEN_NATIVE_TESTS: '1'
       - name: Windows-Texterkennung testen
         shell: powershell
         run: ./scripts/test-ocr-windows.ps1
