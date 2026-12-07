@@ -428,17 +428,21 @@ const NL_SCHEMES_JXA = "ObjC.import('Foundation');ObjC.import('NaturalLanguage')
   + 'return JSON.stringify({os:ObjC.unwrap($.NSProcessInfo.processInfo.operatingSystemVersionString),de:s($.NLLanguageGerman),en:s($.NLLanguageEnglish)})}';
 function macNlSchemes() {
   try {
-    return JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', NL_SCHEMES_JXA], { encoding: 'utf8', timeout: 30000 }));
+    return JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', NL_SCHEMES_JXA],
+      { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }));
   } catch (e) {
-    return { os: `Darwin ${os.release()}`, error: String((e && e.message) || e).split('\n')[0] };
+    // Die Ursache steht im stderr von osascript; e.message beginnt nur mit der Kommandozeile.
+    const stderr = String((e && e.stderr) || '').split('\n').map((l) => l.trim()).find(Boolean);
+    return { os: `Darwin ${os.release()}`, error: stderr || String((e && e.message) || e).split('\n')[0] };
   }
 }
 const describeNl = (nl) => `macOS ${nl.os}; Tag-Schemes für Wörter – `
   + (nl.error ? `Abfrage gescheitert: ${nl.error}` : ['de', 'en'].map((l) => `${l}: ${(nl[l] || []).join(', ') || '(keine)'}`).join('; '));
 
 // NER mit den echten Werkzeugen: Diagnose (macOS-Version, Schemes für de/en) steht immer im Test-Log. Treffer → bestanden.
-// Ohne Treffer gilt der Test nur dann als übersprungen, wenn macOS NameType für Deutsch nicht als verfügbar meldet
-// (wie „Keine Windows-Texterkennung“); meldet es NameType oder scheitert die Abfrage, bleibt er rot.
+// Ohne Treffer gilt der Test nur dann als übersprungen, wenn macOS für Deutsch Schemes meldet (TokenType), NameType aber
+// nicht (wie „Keine Windows-Texterkennung“). Meldet es NameType, liefert die Abfrage gar nichts (z. B. Konstante nicht
+// gebrückt) oder scheitert sie, bleibt er rot.
 // `querySchemes` ist austauschbar, damit sich die Entscheidung ohne echte Abfrage prüfen lässt.
 async function nerIntegration(t, tools, querySchemes) {
   const nl = querySchemes();
@@ -447,7 +451,7 @@ async function nerIntegration(t, tools, querySchemes) {
   const r = await tools.ner('Sehr geehrte Frau Petra Müller, Thomas Krüger von der Stadtwerke Köln GmbH hat angerufen.');
   t.diagnostic(`Treffer: ${JSON.stringify(r.ents)}`);
   if (r.ents.length >= 1) return;
-  if (!nl.error && Array.isArray(nl.de) && !nl.de.includes('NameType')) {
+  if (!nl.error && Array.isArray(nl.de) && nl.de.includes('TokenType') && !nl.de.includes('NameType')) {
     t.skip(`Keine Namenserkennung für Deutsch auf diesem Mac (NameType nicht verfügbar) – ${info}`);
     return;
   }
@@ -476,12 +480,13 @@ test('NER-Integration: übersprungen nur, wenn macOS NameType für Deutsch nicht
   // Treffer zählen auch, wenn NameType nicht gemeldet wird
   assert.equal((await check(hits, { os: OS, de: [], en: [] })).skipped, null);
 
-  // Verfügbarkeitsabfrage leer bzw. ohne NameType für Deutsch, keine Treffer: übersprungen mit Version und Schemes
-  ctx = await check(none, { os: OS, de: [], en: [] });
-  assert.equal(ctx.skipped, `Keine Namenserkennung für Deutsch auf diesem Mac (NameType nicht verfügbar) – macOS ${OS}; Tag-Schemes für Wörter – de: (keine); en: (keine)`);
-  assert.deepEqual(ctx.log, [`macOS ${OS}; Tag-Schemes für Wörter – de: (keine); en: (keine)`, 'Treffer: []']);
+  // Deutsch mit Schemes, aber ohne NameType, keine Treffer: übersprungen mit Version und Schemes
   ctx = await check(none, { os: OS, de: BASIC, en: ALL });
-  assert.match(ctx.skipped, /NameType nicht verfügbar.*de: Language, Script, TokenType; en: .*NameType/);
+  assert.equal(ctx.skipped, `Keine Namenserkennung für Deutsch auf diesem Mac (NameType nicht verfügbar) – macOS ${OS}; Tag-Schemes für Wörter – de: ${BASIC.join(', ')}; en: ${ALL.join(', ')}`);
+  assert.deepEqual(ctx.log, [`macOS ${OS}; Tag-Schemes für Wörter – de: ${BASIC.join(', ')}; en: ${ALL.join(', ')}`, 'Treffer: []']);
+
+  // Abfrage liefert gar keine Schemes (z. B. Sprachkonstante nicht gebrückt): kein Nachweis für ein fehlendes Modell, also rot
+  await assert.rejects(check(none, { os: OS, de: [], en: [] }), /keine Treffer – macOS Version 26\.1 .*de: \(keine\)/);
 
   // NameType für Deutsch gemeldet und trotzdem keine Treffer: rot
   await assert.rejects(check(none, { os: OS, de: ALL, en: BASIC }), /keine Treffer – macOS Version 26\.1 .*de: .*NameType/);
