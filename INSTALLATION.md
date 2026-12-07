@@ -13,7 +13,7 @@
 4. Für Scans nutzt die App die Texterkennung von Windows. Fehlt sie: **Einstellungen → Zeit und Sprache → Sprache → Deutsch → Optionen → Texterkennung** hinzufügen.
 
 ## Download prüfen (optional)
-Zusätzlich **SHA256SUMS** von der Release-Seite (dort unter „Assets“) in denselben Ordner wie die DMG bzw. EXE herunterladen; eine ältere SHA256SUMS dort vorher löschen (sonst speichert der Browser die neue unter anderem Namen).
+Zusätzlich **SHA256SUMS** von der Release-Seite (dort unter „Assets“) in den Ordner „Downloads“ laden, in dem auch die DMG bzw. EXE liegt; eine ältere SHA256SUMS dort vorher löschen (sonst speichert der Browser die neue unter anderem Namen).
 - **Mac**, im Terminal: `cd ~/Downloads && shasum -a 256 -c --ignore-missing SHA256SUMS` – bei der DMG muss **OK** stehen.
 - **Windows**, in PowerShell: `Get-FileHash -Algorithm SHA256 <Datei>` – der Hash muss mit der Zeile der Datei in SHA256SUMS übereinstimmen (Groß-/Kleinschreibung egal).
 - **Herkunft**, mit der [GitHub CLI](https://cli.github.com) nach `gh auth login`: `gh attestation verify <Datei> -R kschwenzfeuer/schwaerzen` – muss „Verification succeeded!“ melden.
