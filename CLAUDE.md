@@ -29,3 +29,5 @@ npm run dist:win        # Windows-Installer (nur auf Windows)
 
 ## Veröffentlichen
 Version mit `npm version <x.y.z> --no-git-tag-version` erhöhen (ändert `package.json` und `package-lock.json`) und auf `main` pushen. GitHub Actions baut DMG und Windows-Setup und legt das Release `v<version>` an (siehe `.github/workflows/release.yml`).
+- Job `release`: gibt es `v<version>` schon (veröffentlicht), endet er mit „gibt es schon“. Sonst `SHA256SUMS`, Build-Attestation mit `actions/attest` (öffentlich im Sigstore-Log: Repo, Commit, Workflow – keine Dokumentdaten), Release als Draft mit DMG, EXE und `SHA256SUMS`, erst danach veröffentlichen (Immutable Releases: Assets sind nach dem Veröffentlichen fest). Ein Draft aus einem abgebrochenen Lauf wird beim nächsten Lauf gelöscht und neu angelegt.
+- Nur `release` hat `contents: write`, `id-token`, `attestations` und `artifact-metadata`; die Build-Jobs lesen nur. Vor dem Push nach Änderungen am Workflow: `node scripts/test-release-workflow.js` (simuliert den Draft-Ablauf mit einem gh-Stub; braucht `ruby`, `bash`, `sha256sum`, `shasum`).

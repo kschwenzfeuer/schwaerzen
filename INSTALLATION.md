@@ -12,6 +12,14 @@
 3. Schwärzen wird ohne Administratorrechte installiert und erscheint im Startmenü und auf dem Desktop.
 4. Für Scans nutzt die App die Texterkennung von Windows. Fehlt sie: **Einstellungen → Zeit und Sprache → Sprache → Deutsch → Optionen → Texterkennung** hinzufügen.
 
+## Download prüfen (optional)
+Zusätzlich **SHA256SUMS** (unten bei „Assets“) in denselben Ordner herunterladen.
+- **Mac**, im Terminal: `cd ~/Downloads && shasum -a 256 -c --ignore-missing SHA256SUMS` – bei der DMG muss **OK** stehen.
+- **Windows**, in PowerShell: `Get-FileHash -Algorithm SHA256 <Datei>` – der Hash muss mit der Zeile der Datei in SHA256SUMS übereinstimmen (Groß-/Kleinschreibung egal).
+- **Herkunft**, mit der [GitHub CLI](https://cli.github.com) nach `gh auth login`: `gh attestation verify <Datei> -R kschwenzfeuer/schwaerzen` – muss „Verification succeeded!“ melden.
+
+Das zeigt nur, dass die Datei unverändert ist und von GitHub Actions aus diesem Repository gebaut wurde. Eine Herausgeber-Signatur (Apple-Entwickler-ID, Windows-Zertifikat) ersetzt es nicht; die Warnungen beim ersten Start bleiben.
+
 ## Was die App macht
 - PDFs und Bilder schwärzen: Rechtecke ziehen, Wörter eingeben oder **Automatisch → Alles Persönliche schwärzen**.
 - Scans und Fotos werden mit der eingebauten Texterkennung von macOS bzw. Windows gelesen; auf dem Mac zusätzlich Namen mit Apples Spracherkennung.

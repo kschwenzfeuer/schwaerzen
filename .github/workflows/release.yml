@@ -67,19 +67,70 @@ jobs:
     needs: [mac, windows]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Nie zwei Release-Läufe gleichzeitig: Ein Draft, den der Schritt v vorfindet, stammt dann sicher
+    # aus einem abgebrochenen Lauf und nicht aus einem, der gerade noch hochlädt.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    # id-token, attestations, artifact-metadata: nur hier, für actions/attest (Build-Attestation).
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          path: out
-      - name: Release veröffentlichen (Version aus package.json, nur wenn noch nicht vorhanden)
+      - name: Version aus package.json, vorhandenes Release prüfen
+        id: v
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v$(node -p "require('./package.json').version")"
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release $TAG gibt es schon"; exit 0; fi
-          gh release create "$TAG" out/mac/*.dmg out/windows/*.exe --target "$GITHUB_SHA" --title "Schwärzen $TAG" --notes-file INSTALLATION.md
+          if ! draft=$(gh release view "$TAG" --json isDraft -q .isDraft); then
+            echo "Kein Release $TAG – wird angelegt"
+            exists=false
+          elif [ "$draft" = true ]; then
+            echo "::notice::Release $TAG ist ein Draft aus einem abgebrochenen Lauf – wird gelöscht und neu angelegt"
+            gh release delete "$TAG" --yes
+            exists=false
+          elif [ "$draft" = false ]; then
+            echo "Release $TAG gibt es schon"
+            exists=true
+          else
+            echo "::error::Unerwartete Antwort von gh release view: $draft"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.v.outputs.exists == 'false'
+        with:
+          path: out
+      - name: Prüfsummen (SHA256SUMS)
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          (cd out/mac && sha256sum *.dmg; cd ../windows && sha256sum *.exe) > out/SHA256SUMS
+          cat out/SHA256SUMS
+      - name: Build-Attestation für DMG und EXE
+        if: steps.v.outputs.exists == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            out/mac/*.dmg
+            out/windows/*.exe
+      - name: Release als Draft mit allen Assets anlegen
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Schwärzen $TAG" --notes-file INSTALLATION.md out/mac/*.dmg out/windows/*.exe out/SHA256SUMS
+      - name: Release veröffentlichen (erst nach vollständigem Upload)
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          gh release edit "$TAG" --draft=false
