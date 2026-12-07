@@ -40,6 +40,28 @@ jobs:
       - run: npm run dist
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Selbsttest der gepackten App (selftest.js, --selftest=<datei>): Brücke, Sandbox, Texterkennung, Namenserkennung
+      # und HEIC mit den Helpern aus dem Paket, pdf.js, Netzwerksperre, Temp-Ordner. Ergebnisdatei ins Log; bei einem
+      # fail (Exit-Code 1) oder ohne Ergebnis kein Upload. Zeitlimit: selftest.js beendet sich nach 300 s selbst, der
+      # Schritt nach 8 Minuten. Namenserkennung ohne Treffer ist nur ohne deutsches Namensmodell skip (Diagnose im Ergebnis).
+      - name: Selbsttest der gepackten App
+        timeout-minutes: 8
+        run: |
+          apps=(dist/mac-universal/*.app)
+          bins=("${apps[0]}"/Contents/MacOS/*)
+          if [ "${#apps[@]}" -ne 1 ] || [ "${#bins[@]}" -ne 1 ] || [ ! -x "${bins[0]}" ]; then
+            echo "::error::Erwartet genau eine App mit einem Programm in Contents/MacOS: ${bins[*]}"
+            exit 1
+          fi
+          result="$RUNNER_TEMP/selbsttest-mac.json"
+          rm -f "$result"
+          rc=0
+          "${bins[0]}" --selftest="$result" || rc=$?
+          if [ -f "$result" ]; then cat "$result"; else echo "::error::Selbsttest ohne Ergebnisdatei"; rc=1; fi
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::Selbsttest der gepackten App gescheitert (Exit-Code $rc)"
+            exit 1
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac
@@ -74,6 +96,23 @@ jobs:
       - run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Selbsttest wie im Job mac, die entpackte App dazu in einem Ordner mit Umlaut und Leerzeichen (Helper-Pfade).
+      # Start-Process -Wait -PassThru wartet auf das GUI-Programm und liefert seinen Exit-Code; Windows-Texterkennung
+      # ohne Sprachpaket ist skip, Namenserkennung und HEIC gibt es nur auf dem Mac (skip).
+      - name: Selbsttest der gepackten App
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "Schw$([char]0xE4)rzen Selbsttest"
+          Copy-Item -Recurse -LiteralPath dist/win-unpacked -Destination $dir
+          $exe = @(Get-ChildItem -LiteralPath $dir -Filter '*.exe' -File)
+          if ($exe.Count -ne 1) { Write-Output "::error::Erwartet genau eine EXE in win-unpacked: $($exe.Name -join ', ')"; exit 1 }
+          $result = Join-Path $env:RUNNER_TEMP 'selbsttest-windows.json'
+          Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe[0].FullName -ArgumentList "--selftest=`"$result`"" -Wait -PassThru
+          $code = $p.ExitCode
+          if (Test-Path -LiteralPath $result) { Get-Content -LiteralPath $result -Encoding utf8 } else { Write-Output '::error::Selbsttest ohne Ergebnisdatei'; $code = 1 }
+          if ($code -ne 0) { Write-Output "::error::Selbsttest der gepackten App gescheitert (Exit-Code $code)"; exit 1 }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows

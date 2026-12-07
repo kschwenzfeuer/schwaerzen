@@ -4,8 +4,11 @@ const isMac = process.platform === 'darwin';
 const path = require('path');
 const fs = require('fs');
 const { createTools, isAppFrame } = require('./native-tools');
+const { resultFile, runSelftest } = require('./selftest');
 
 const APP_PAGE = path.join(__dirname, 'app', 'index.html');
+// Selbsttest der gepackten App (CI): `--selftest=<ergebnisdatei>` prüft nach dem Laden und beendet die App (selftest.js).
+const SELFTEST = resultFile(process.argv);
 // Texterkennung, Namenserkennung, HEIC: feste Programme, Helper aus Contents/Resources/helpers bzw. resources\helpers
 const tools = createTools({
   platform: process.platform,
@@ -66,7 +69,11 @@ for (const [channel, run] of [['tools:ocr', b => tools.ocr(b)], ['tools:ner', t 
   });
 }
 
-app.whenReady().then(() => { tools.sweep(); createWindow(); });
+app.whenReady().then(() => {
+  tools.sweep();
+  createWindow();
+  if (SELFTEST) runSelftest({ app, BrowserWindow, win, tools, file: SELFTEST });
+});
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => tools.dispose());

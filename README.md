@@ -21,5 +21,6 @@ GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Re
 - `app/vendor/` – pdf.js 3.11.174 und jsPDF 2.5.1 (mitgeliefert, kein CDN)
 - `main.js`, `preload.js` – Electron-Fenster (Oberfläche in der Chromium-Sandbox, ohne Datei- und Prozesszugriff), Speichern-Dialog, Menü; `preload.js` reicht Texterkennung, Namenserkennung und HEIC per IPC an den Main-Prozess weiter
 - `native-tools.js` – die Systemwerkzeuge im Main-Prozess: `osascript` (Vision/NaturalLanguage) und `sips` auf dem Mac bzw. `powershell.exe` (Windows.Media.Ocr) unter Windows, mit Eingabeprüfung und eigenem Temp-Verzeichnis je Aufruf; Tests: `npm test`
+- `selftest.js` – Selbsttest der gepackten App (`--selftest=<ergebnisdatei>`, läuft im Build auf Mac und Windows)
 - `scripts/ocr-mac.js` – Mac-Helper für Texterkennung und Namenserkennung (im Build unter `helpers/`)
 - `scripts/ocr-windows.ps1` – Windows-Texterkennung (im Build unter `helpers/`), Test: `scripts/test-ocr-windows.ps1`

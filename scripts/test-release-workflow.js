@@ -3,7 +3,9 @@
 // macOS und dem Runner macos-26 vorhanden). Rechte für die Attestation nur im Job release, Draft-Ablauf im Schritt v
 // mit einem gh-Stub (nur „release not found“ samt Gegenprobe in der Release-Liste heißt „kein Release“, jeder andere
 // Fehler bricht ab), alle späteren Schritte nur ohne fertiges Release, GH_TOKEN bei jedem gh-Aufruf, SHA256SUMS samt
-// Mac-Befehl aus INSTALLATION.md, actions/attest per SHA, erst Draft mit allen Assets, dann veröffentlichen.
+// Mac-Befehl aus INSTALLATION.md, actions/attest per SHA, erst Draft mit allen Assets, dann veröffentlichen. Dazu der
+// Selbsttest der gepackten App in den Build-Jobs (nach dem Bauen, vor dem Upload, mit Zeitlimit; Mac-Schritt mit einer
+// Attrappe der App ausgeführt; PowerShell-Skripte davor im Job windows legen kein schwaerzen-* im Temp-Ordner an).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -116,6 +118,83 @@ const macSteps = (wf.jobs.mac && wf.jobs.mac.steps) || [];
 const itest = macSteps.findIndex((s) => (s.run || '').trim() === 'node scripts/test-release-workflow.js');
 const inpm = macSteps.findIndex((s) => /^npm ci\b/.test((s.run || '').trim()));
 check(itest >= 0 && inpm > itest, 'Job mac: Schritt `node scripts/test-release-workflow.js` vor `npm ci` fehlt');
+
+// Selbsttest der gepackten App (selftest.js) in beiden Build-Jobs: nach dem Bauen, vor actions/upload-artifact, mit
+// Zeitlimit, nicht abschaltbar; der Upload läuft nur nach einem bestandenen Selbsttest (kein `if:`).
+function selftestStep(job, build) {
+  const st = (wf.jobs[job] && wf.jobs[job].steps) || [];
+  const ib = st.findIndex((s) => (s.run || '').trim() === build);
+  const is = st.findIndex((s) => /--selftest=/.test(s.run || ''));
+  const iu = st.findIndex((s) => /^actions\/upload-artifact@/.test(s.uses || ''));
+  check(ib >= 0 && is > ib && iu > is, `Job ${job}: Selbsttest-Schritt (--selftest=) nach \`${build}\` und vor actions/upload-artifact fehlt`);
+  const step = st[is] || {};
+  const minutes = step['timeout-minutes'];
+  check(Number.isInteger(minutes) && minutes > 5 && minutes <= 10, `Job ${job}: Selbsttest braucht timeout-minutes über 5 (selftest.js: 300 s) und höchstens 10 (${minutes})`);
+  check(!('if' in step) && !step['continue-on-error'], `Job ${job}: Selbsttest ohne if und ohne continue-on-error`);
+  check(iu < 0 || !('if' in st[iu]), `Job ${job}: actions/upload-artifact ohne if (nur nach bestandenem Selbsttest)`);
+  return step;
+}
+
+// Mac: der Schritt mit einer Attrappe der App unter dist/mac-universal/*.app/Contents/MacOS/, die wie selftest.js die
+// Ergebnisdatei aus --selftest=<datei> schreibt (oder nicht) und mit dem gewünschten Exit-Code endet.
+const macSelftest = selftestStep('mac', 'npm run dist');
+if (macSelftest.run) {
+  let n = 0;
+  const fakeRun = ({ rc, writes = true, app = true }) => {
+    const dir = path.join(tmp, `selbsttest-${++n}`);
+    const macos = path.join(dir, 'dist', 'mac-universal', 'Schwärzen.app', 'Contents', 'MacOS');
+    fs.mkdirSync(macos, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'runner-temp'));
+    if (app) {
+      fs.writeFileSync(path.join(macos, 'Schwärzen'), `#!/bin/bash
+printf '%s\n' "$@" > "$(dirname "$0")/../../../../args"
+${writes ? `printf '{"ok":%s,"checks":[]}\n' ${rc === 0} > "\${1#--selftest=}"` : ''}
+exit ${rc}
+`, { mode: 0o755 });
+    }
+    const r = runStep(macSelftest.run, dir, { RUNNER_TEMP: path.join(dir, 'runner-temp') });
+    const argsFile = path.join(dir, 'dist', 'args');
+    r.args = fs.existsSync(argsFile) ? fs.readFileSync(argsFile, 'utf8').split('\n').filter(Boolean) : [];
+    r.result = path.join(dir, 'runner-temp', 'selbsttest-mac.json');
+    return r;
+  };
+  let r = fakeRun({ rc: 0 });
+  check(r.status === 0, `Job mac, Selbsttest: bestanden muss der Schritt grün sein (${r.stdout}${r.stderr})`);
+  check(JSON.stringify(r.args) === JSON.stringify([`--selftest=${r.result}`]), `Job mac, Selbsttest: erwartet genau --selftest=$RUNNER_TEMP/selbsttest-mac.json (${JSON.stringify(r.args)})`);
+  check(r.stdout.includes('{"ok":true,"checks":[]}'), 'Job mac, Selbsttest: Ergebnisdatei muss im Log stehen');
+  r = fakeRun({ rc: 1 });
+  check(r.status !== 0 && r.stdout.includes('{"ok":false,"checks":[]}') && /::error::/.test(r.stdout), `Job mac, Selbsttest: Exit-Code 1 muss den Schritt mit Ergebnis im Log und ::error:: scheitern lassen (${r.status})`);
+  r = fakeRun({ rc: 0, writes: false });
+  check(r.status !== 0 && /::error::/.test(r.stdout), 'Job mac, Selbsttest: ohne Ergebnisdatei muss der Schritt scheitern');
+  r = fakeRun({ rc: 0, app: false });
+  check(r.status !== 0, 'Job mac, Selbsttest: ohne App muss der Schritt scheitern');
+}
+
+// Windows (pwsh, läuft nur auf windows-latest): Aufbau des Schritts.
+const winSelftest = selftestStep('windows', 'npm run dist:win');
+check(winSelftest.shell === 'pwsh', 'Job windows, Selbsttest: shell: pwsh');
+for (const [re, what] of [
+  [/Copy-Item -Recurse -LiteralPath dist\/win-unpacked -Destination \$dir/, 'dist/win-unpacked in einen eigenen Ordner kopieren'],
+  [/\$dir = Join-Path \$env:RUNNER_TEMP "Schw\$\(\[char\]0xE4\)rzen /, 'Ordner mit Umlaut'],
+  [/Start-Process -FilePath [^\n]*"--selftest=`"\$result`"" -Wait -PassThru/, 'Start-Process … --selftest=<datei> -Wait -PassThru'],
+  [/\$code = \$p\.ExitCode/, 'ExitCode prüfen'],
+  [/Get-Content -LiteralPath \$result/, 'Ergebnisdatei ausgeben'],
+  [/if \(\$code -ne 0\) \{[^\n]*exit 1 \}/, 'bei Exit-Code ungleich 0 abbrechen'],
+]) check(re.test(winSelftest.run || ''), `Job windows, Selbsttest: ${what} fehlt`);
+
+// Der Selbsttest meldet übrig gebliebene schwaerzen-*-Verzeichnisse im Temp-Ordner (Prüfung temp); Schritte davor
+// laufen im selben Temp-Ordner. PowerShell-Skripte, die im Job windows vorher laufen, verwenden das Präfix nicht, und
+// scripts/test-ocr-windows.ps1 löscht sein Test-PNG im finally.
+const winSteps = wf.jobs.windows.steps || [];
+const iWinSelftest = winSteps.findIndex((s) => /--selftest=/.test(s.run || ''));
+const psBefore = winSteps.slice(0, Math.max(iWinSelftest, 0)).flatMap((s) => (s.run || '').match(/scripts\/[\w.-]+\.ps1/g) || []);
+check(psBefore.includes('scripts/test-ocr-windows.ps1'), 'Job windows: scripts/test-ocr-windows.ps1 vor dem Selbsttest erwartet');
+for (const rel of psBefore) {
+  check(!/schwaerzen-/i.test(fs.readFileSync(path.join(ROOT, rel), 'utf8')), `${rel}: läuft im Job windows vor dem Selbsttest und darf kein schwaerzen-* im Temp-Ordner anlegen`);
+}
+const ocrTest = fs.readFileSync(path.join(ROOT, 'scripts', 'test-ocr-windows.ps1'), 'utf8');
+check(/^\$png = Join-Path \$env:TEMP '[^']+\.png'$/m.test(ocrTest) && /^try \{$[\s\S]*\$bmp\.Save\(\$png[\s\S]*^\} finally \{\n {2}Remove-Item -LiteralPath \$png -ErrorAction SilentlyContinue\n\}$/m.test(ocrTest),
+  'scripts/test-ocr-windows.ps1: Test-PNG in try anlegen und im finally mit Remove-Item löschen');
 
 const rel = wf.jobs.release;
 const steps = rel.steps || [];

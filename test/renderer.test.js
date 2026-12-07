@@ -1,6 +1,7 @@
 // Tests für den Renderer ohne Datei- und Prozesszugriff: `npm test` (node --test). preload.js und app/shim.js laufen in
 // einem vm-Kontext mit Attrappen für electron bzw. window.__native; app/index.html und main.js werden auf die
 // Umstellung geprüft (keine generische Brücke, Systemwerkzeuge über DK.tools, sandbox: true und app.enableSandbox()).
+// Ob die Sandbox im echten Electron greift, prüft der Selbsttest der gepackten App (selftest.js).
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,7 +10,11 @@ const path = require('path');
 const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
-const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+// Der Windows-Runner checkt Textdateien mit CRLF aus (core.autocrlf, kein .gitattributes im Repo). Quelltexte daher
+// immer über reader() lesen, das die Zeilenenden auf LF bringt; der letzte Test prüft das mit einer CRLF-Fassung.
+const fromDisk = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const reader = (raw) => (f) => raw(f).replace(/\r\n/g, '\n');
+const read = reader(fromDisk);
 const BRIDGE_KEYS = ['platform', 'ocr', 'ner', 'heicToJpeg', 'save', 'menu', 'onMenu'];
 
 // preload.js wie in der Sandbox: require kennt nur 'electron', es gibt kein Buffer; zeichnet invoke/on auf.
@@ -43,11 +48,38 @@ function loadShim(answers = {}) {
   return { claude: window.claude, calls };
 }
 
-test('preload.js: nur electron, kein Node-Modul, kein Buffer', () => {
+// Prüfungen am Quelltext; read liefert den Text einer Datei (relativ zum Repo) mit LF.
+function checkPreloadSource(read) {
   const src = read('preload.js');
   // Akzeptanzkriterium: grep -nE "require\('(fs|child_process|os|path)'\)|Buffer" preload.js ist leer
   assert.doesNotMatch(src, /require\('(fs|child_process|os|path)'\)|Buffer/);
   assert.deepEqual([...src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]), ['electron']);
+}
+
+function checkIndexAndShim(read) {
+  const html = read('app/index.html');
+  const shim = read('app/shim.js');
+  // Akzeptanzkriterium: grep -nE 'DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER' app/index.html app/shim.js ist leer
+  for (const src of [html, shim]) assert.doesNotMatch(src, /DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER/);
+  assert.doesNotMatch(html, /MAC\.(dir|helper)|\bb64\b/);
+  for (const call of ['DK.tools.ocr(await pngBytes(c))', 'DK.tools.ocr(png)', 'DK.tools.ner(p.chars)', 'DK.tools.heicToJpeg(']) assert.ok(html.includes(call), call);
+  assert.match(html, /const pngBytes=c=>new Promise\(.*toBlob\(.*'image\/png'\)\)/);
+  assert.match(html, /async function initMac\(\)\{\n {2}if\(MAC\)return;\n {2}if\(!DK\|\|!DK\.tools\)throw new Error\('Systemwerkzeuge nicht verfügbar'\);\n {2}MAC=\{\};\n\}/);
+}
+
+function checkMain(read) {
+  const src = read('main.js');
+  assert.match(src, /\bsandbox: true\b/);
+  assert.doesNotMatch(src, /sandbox: false/);
+  assert.match(src, /contextIsolation: true/);
+  assert.match(src, /nodeIntegration: false/);
+  const enable = src.indexOf('app.enableSandbox();');
+  assert.ok(enable > 0, 'app.enableSandbox() fehlt');
+  assert.ok(enable < src.indexOf('app.whenReady()'), 'app.enableSandbox() muss vor app.whenReady() stehen');
+}
+
+test('preload.js: nur electron, kein Node-Modul, kein Buffer', () => {
+  checkPreloadSource(read);
   assert.deepEqual(loadPreload().required, ['electron']);
 });
 
@@ -97,23 +129,20 @@ test('app/shim.js: kein fs, kein childProcess, kein os.tmpdir', async () => {
 });
 
 test('app/index.html und app/shim.js: keine generische Brücke mehr, Systemwerkzeuge über DK.tools', () => {
-  const html = read('app/index.html');
-  const shim = read('app/shim.js');
-  // Akzeptanzkriterium: grep -nE 'DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER' app/index.html app/shim.js ist leer
-  for (const src of [html, shim]) assert.doesNotMatch(src, /DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER/);
-  assert.doesNotMatch(html, /MAC\.(dir|helper)|\bb64\b/);
-  for (const call of ['DK.tools.ocr(await pngBytes(c))', 'DK.tools.ocr(png)', 'DK.tools.ner(p.chars)', 'DK.tools.heicToJpeg(']) assert.ok(html.includes(call), call);
-  assert.match(html, /const pngBytes=c=>new Promise\(.*toBlob\(.*'image\/png'\)\)/);
-  assert.match(html, /async function initMac\(\)\{\n {2}if\(MAC\)return;\n {2}if\(!DK\|\|!DK\.tools\)throw new Error\('Systemwerkzeuge nicht verfügbar'\);\n {2}MAC=\{\};\n\}/);
+  checkIndexAndShim(read);
 });
 
 test('main.js: Renderer in der Sandbox (sandbox: true, app.enableSandbox() vor whenReady)', () => {
-  const src = read('main.js');
-  assert.match(src, /\bsandbox: true\b/);
-  assert.doesNotMatch(src, /sandbox: false/);
-  assert.match(src, /contextIsolation: true/);
-  assert.match(src, /nodeIntegration: false/);
-  const enable = src.indexOf('app.enableSandbox();');
-  assert.ok(enable > 0, 'app.enableSandbox() fehlt');
-  assert.ok(enable < src.indexOf('app.whenReady()'), 'app.enableSandbox() muss vor app.whenReady() stehen');
+  checkMain(read);
+});
+
+test('Quelltextprüfungen bestehen auch mit CRLF (Checkout auf dem Windows-Runner)', () => {
+  const asCrlf = (f) => fromDisk(f).replace(/\r?\n/g, '\r\n');
+  assert.ok(asCrlf('app/index.html').includes('async function initMac(){\r\n'));
+  // ohne Normalisierung scheitert die Prüfung über mehrere Zeilen: so fällt ein Regex auf rohem CRLF-Text lokal auf
+  assert.throws(() => checkIndexAndShim(asCrlf), /initMac/);
+  const readCrlf = reader(asCrlf);
+  checkPreloadSource(readCrlf);
+  checkIndexAndShim(readCrlf);
+  checkMain(readCrlf);
 });

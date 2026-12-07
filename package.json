@@ -23,6 +23,7 @@
       "main.js",
       "native-tools.js",
       "preload.js",
+      "selftest.js",
       "app/**"
     ],
     "extraResources": [
