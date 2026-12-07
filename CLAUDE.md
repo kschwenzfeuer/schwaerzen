@@ -17,11 +17,13 @@ App zum Schwärzen von PDFs und Bildern für Mac und Windows (Electron). Alles l
 
 ## Entwickeln
 ```bash
-npm install
+npm ci                  # genau die Stände aus package-lock.json
 npm start               # App starten
 npm run dist            # Mac: dist/Schwaerzen-<version>.dmg (nur auf macOS)
 npm run dist:win        # Windows-Installer (nur auf Windows)
 ```
+- Lokal `npm ci` ohne `--ignore-scripts`: `electron` lädt in seinem `postinstall` das Binary, das `npm start` braucht. Die CI installiert mit `npm ci --ignore-scripts`; electron-builder lädt Electron beim Bauen selbst.
+- Abhängigkeiten ändern: `package.json` anpassen, dann `npm install --package-lock-only --ignore-scripts` und `package-lock.json` mit einchecken – sonst scheitert `npm ci` im Build. `scripts/test-lockfile.js` prüft im Build, dass jedes Paket aus `https://registry.npmjs.org/` kommt, einen sha512-Hash hat und Install-Skripte nur bei bewerteten Paketen (`INSTALL_SCRIPTS_OK`) vorkommen.
 
 ## Veröffentlichen
-Version in `package.json` erhöhen und auf `main` pushen. GitHub Actions baut DMG und Windows-Setup und legt das Release `v<version>` an (siehe `.github/workflows/release.yml`).
+Version mit `npm version <x.y.z> --no-git-tag-version` erhöhen (ändert `package.json` und `package-lock.json`) und auf `main` pushen. GitHub Actions baut DMG und Windows-Setup und legt das Release `v<version>` an (siehe `.github/workflows/release.yml`).

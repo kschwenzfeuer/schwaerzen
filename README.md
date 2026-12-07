@@ -6,13 +6,13 @@ App für Mac und Windows zum sicheren Schwärzen von PDFs und Bildern – komple
 
 ## Selbst bauen (macOS)
 ```bash
-npm install
+npm ci           # installiert genau die Stände aus package-lock.json
 npm start        # zum Ausprobieren
 npm run dist     # baut dist/Schwaerzen-<version>.dmg
 ```
 
 ## Neue Version veröffentlichen
-Version in `package.json` erhöhen und auf `main` pushen. GitHub setzt den Tag (z. B. `v1.1.1`) dann selbst.
+Version mit `npm version <x.y.z> --no-git-tag-version` erhöhen (ändert `package.json` und `package-lock.json`) und auf `main` pushen. GitHub setzt den Tag (z. B. `v1.1.1`) dann selbst.
 GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Release.
 
 ## Aufbau

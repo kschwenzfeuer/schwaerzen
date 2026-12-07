@@ -2,7 +2,7 @@ name: Apps bauen
 on:
   push:
     branches: [main]
-    paths: ['package.json', '.github/workflows/release.yml']
+    paths: ['package.json', 'package-lock.json', '.github/workflows/release.yml']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -24,7 +24,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
-      - run: npm install
+      - name: package-lock.json prüfen
+        run: node scripts/test-lockfile.js
+      - run: npm ci --ignore-scripts
       - run: npm run dist
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -51,7 +53,9 @@ jobs:
       - name: Windows-Texterkennung testen
         shell: powershell
         run: ./scripts/test-ocr-windows.ps1
-      - run: npm install
+      - name: package-lock.json prüfen
+        run: node scripts/test-lockfile.js
+      - run: npm ci --ignore-scripts
       - run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
