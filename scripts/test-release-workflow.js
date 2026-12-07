@@ -1,12 +1,21 @@
-// Prüft den Job `release` in .github/workflows/release.yml, lokal vor dem Push: node scripts/test-release-workflow.js
-// (braucht ruby zum Lesen des YAML, bash, sha256sum und shasum). Rechte für die Attestation nur im Job release,
-// Draft-Ablauf im Schritt v mit einem gh-Stub, alle späteren Schritte nur ohne fertiges Release, SHA256SUMS samt
+// Prüft den Job `release` in .github/workflows/release.yml: node scripts/test-release-workflow.js – läuft im Build
+// (Job mac, vor npm ci) und lokal vor dem Push. Braucht ruby zum Lesen des YAML, bash, sha256sum und shasum (alle auf
+// macOS und dem Runner macos-26 vorhanden). Rechte für die Attestation nur im Job release, Draft-Ablauf im Schritt v
+// mit einem gh-Stub (nur „release not found“ samt Gegenprobe in der Release-Liste heißt „kein Release“, jeder andere
+// Fehler bricht ab), alle späteren Schritte nur ohne fertiges Release, GH_TOKEN bei jedem gh-Aufruf, SHA256SUMS samt
 // Mac-Befehl aus INSTALLATION.md, actions/attest per SHA, erst Draft mit allen Assets, dann veröffentlichen.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
+
+// Fehlt ein Werkzeug, klar abbrechen statt mit Folgefehlern (nichts nachinstallieren).
+const missing = ['ruby', 'bash', 'sha256sum', 'shasum'].filter((t) => spawnSync(t, ['--version'], { stdio: 'ignore' }).error);
+if (missing.length) {
+  console.error(`test-release-workflow: es fehlt ${missing.join(', ')} – nötig sind ruby, bash, sha256sum und shasum`);
+  process.exit(1);
+}
 
 const ROOT = path.join(__dirname, '..');
 const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'release.yml');
@@ -29,7 +38,9 @@ const errors = [];
 const check = (ok, msg) => { if (!ok) errors.push(msg); };
 const label = (s) => s.name || s.uses || s.id;
 
-// gh-Stub: schreibt jeden Aufruf (Argumente mit | getrennt) nach $GH_LOG; `release view` antwortet je nach $GH_STATE.
+// gh-Stub: schreibt jeden Aufruf (Argumente mit | getrennt) nach $GH_LOG; `release view` antwortet je nach $GH_STATE
+// wie gh 2.105 (nicht gefunden: stderr genau „release not found“, Exit-Code 1), `api` (Release-Liste) gibt die Tags
+// aus $GH_RELEASES zeilenweise aus oder scheitert bei GH_RELEASES=error.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'schwaerzen-release-'));
 const bin = path.join(tmp, 'bin');
 fs.mkdirSync(bin);
@@ -41,8 +52,13 @@ case "$1 $2" in
       none) echo 'release not found' >&2; exit 1 ;;
       draft) echo true ;;
       published) echo false ;;
+      error) echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' >&2; exit 1 ;;
+      auth) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4 ;;
       *) echo "$GH_STATE" ;;
     esac ;;
+  'api '*)
+    if [ "$GH_RELEASES" = error ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi
+    for t in $GH_RELEASES; do echo "$t"; done ;;
   'release delete'|'release create'|'release edit') exit 0 ;;
   *) echo "gh-Stub: unerwarteter Aufruf $*" >&2; exit 2 ;;
 esac
@@ -81,7 +97,19 @@ for (const [name, job] of Object.entries(wf.jobs)) {
     check(perms.contents === 'read', `Job ${name}: nur \`contents: read\``);
     check(!(job.steps || []).some((s) => /^actions\/attest/.test(s.uses || '')), `Job ${name}: keine Attestation in Build-Jobs`);
   }
+  // Jeder Schritt, der gh aufruft, bekommt das Token über env (gh liest GH_TOKEN, sonst scheitert er auf dem Runner).
+  for (const s of job.steps || []) {
+    if (/(^|[\s;&|(!])gh\s/m.test(s.run || '')) {
+      check(s.env && s.env.GH_TOKEN === '${{ github.token }}', `Job ${name}, Schritt „${label(s)}“: ruft gh auf, \`env: GH_TOKEN: \${{ github.token }}\` fehlt`);
+    }
+  }
 }
+
+// Dieser Test läuft im Build-Job mac vor npm ci, damit jede Änderung an release.yml im PR auffällt.
+const macSteps = (wf.jobs.mac && wf.jobs.mac.steps) || [];
+const itest = macSteps.findIndex((s) => (s.run || '').trim() === 'node scripts/test-release-workflow.js');
+const inpm = macSteps.findIndex((s) => /^npm ci\b/.test((s.run || '').trim()));
+check(itest >= 0 && inpm > itest, 'Job mac: Schritt `node scripts/test-release-workflow.js` vor `npm ci` fehlt');
 
 const rel = wf.jobs.release;
 const steps = rel.steps || [];
@@ -91,14 +119,29 @@ check(iv >= 0, 'Job release: Schritt mit `id: v` fehlt');
 for (const s of steps.slice(iv + 1)) check(s.if === IF_NEW, `Schritt „${label(s)}“: \`if: ${IF_NEW}\` fehlt`);
 for (const s of steps) check(!/\$\{\{/.test(s.run || ''), `Schritt „${label(s)}“: keine \${{ }} im run-Skript, Werte über env`);
 
-// Schritt v: kein Release, Draft aus abgebrochenem Lauf, veröffentlichtes Release, unerwartete Antwort.
+// Schritt v: kein Release, Draft aus abgebrochenem Lauf, veröffentlichtes Release, Fehler, unerwartete Antwort.
 if (iv >= 0) {
   const v = steps[iv].run;
   const view = ['release', 'view', TAG, '--json', 'isDraft', '-q', '.isDraft'];
+  const list = ['api', '--paginate', 'repos/{owner}/{repo}/releases?per_page=100', '--jq', '.[].tag_name'];
   const isDelete = (c) => c[0] === 'release' && c[1] === 'delete';
-  let r = runStep(v, ROOT, { GH_STATE: 'none' });
+  const noOutputs = (r) => Object.keys(r.outputs).length === 0;
+  let r = runStep(v, ROOT, { GH_STATE: 'none', GH_RELEASES: `v0.0.1 ${TAG}-rc.1` });
   check(r.status === 0 && r.outputs.tag === TAG && r.outputs.exists === 'false', `v ohne Release: erwartet tag=${TAG}, exists=false (${JSON.stringify(r.outputs)} ${r.stderr})`);
-  check(JSON.stringify(r.calls) === JSON.stringify([view]), `v ohne Release: nur gh ${view.join(' ')} (${JSON.stringify(r.calls)})`);
+  check(JSON.stringify(r.calls) === JSON.stringify([view, list]), `v ohne Release: nur gh ${view.join(' ')} und gh ${list.join(' ')} (${JSON.stringify(r.calls)})`);
+  // „release not found“, aber der Tag steht in der Release-Liste (gh 2.105 bei einer gescheiterten Teilabfrage),
+  // oder die Liste ist nicht abrufbar: abbrechen, keine Outputs, also auch keine Attestation.
+  r = runStep(v, ROOT, { GH_STATE: 'none', GH_RELEASES: `v0.0.1 ${TAG}` });
+  check(r.status !== 0 && noOutputs(r) && !r.calls.some(isDelete), `v: „release not found“, aber ${TAG} in der Release-Liste – Schritt muss ohne Outputs scheitern (${JSON.stringify(r.outputs)})`);
+  r = runStep(v, ROOT, { GH_STATE: 'none', GH_RELEASES: 'error' });
+  check(r.status !== 0 && noOutputs(r), `v: „release not found“, Release-Liste nicht abrufbar – Schritt muss ohne Outputs scheitern (${JSON.stringify(r.outputs)})`);
+  // Sonstige Fehler (Netz, 5xx, Rate-Limit, Anmeldung) sind kein „nicht gefunden“: abbrechen, keine Outputs.
+  for (const state of ['error', 'auth']) {
+    r = runStep(v, ROOT, { GH_STATE: state });
+    check(r.status !== 0 && noOutputs(r), `v bei sonstigem gh-Fehler (${state}): Schritt muss ohne Outputs scheitern (${JSON.stringify(r.outputs)})`);
+    check(JSON.stringify(r.calls) === JSON.stringify([view]), `v bei sonstigem gh-Fehler (${state}): nach gh release view nichts mehr aufrufen (${JSON.stringify(r.calls)})`);
+    check(/::error::/.test(r.stdout), `v bei sonstigem gh-Fehler (${state}): klare Fehlermeldung (::error::) fehlt`);
+  }
   r = runStep(v, ROOT, { GH_STATE: 'draft' });
   check(r.status === 0 && r.outputs.exists === 'false', `v mit Draft: erwartet exists=false (${JSON.stringify(r.outputs)} ${r.stderr})`);
   check(r.calls.some((c) => JSON.stringify(c) === JSON.stringify(['release', 'delete', TAG, '--yes'])), `v mit Draft: gh release delete ${TAG} --yes fehlt`);
@@ -108,7 +151,7 @@ if (iv >= 0) {
   check(r.stdout.includes(`Release ${TAG} gibt es schon`), 'v mit Release: Meldung „gibt es schon“ fehlt');
   check(!r.calls.some(isDelete), 'v mit Release: ein veröffentlichtes Release darf nicht gelöscht werden');
   r = runStep(v, ROOT, { GH_STATE: 'unsinn' });
-  check(r.status !== 0 && !r.calls.some(isDelete), 'v mit unerwarteter Antwort: Schritt muss scheitern, ohne zu löschen');
+  check(r.status !== 0 && noOutputs(r) && !r.calls.some(isDelete), 'v mit unerwarteter Antwort: Schritt muss ohne Outputs scheitern, ohne zu löschen');
 }
 
 // SHA256SUMS: Dateinamen ohne Pfad, prüfbar mit dem Mac-Befehl aus INSTALLATION.md; ohne DMG scheitert der Schritt.

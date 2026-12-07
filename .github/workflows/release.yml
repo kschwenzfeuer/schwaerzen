@@ -26,6 +26,10 @@ jobs:
           node-version: 20
       - name: package-lock.json prüfen
         run: node scripts/test-lockfile.js
+      # Der Job release läuft nur beim echten Release und ist danach nicht korrigierbar (Immutable Releases);
+      # seine Logik wird deshalb in jedem Build geprüft (Draft-Ablauf mit gh-Stub, Rechte, Prüfanleitung).
+      - name: Release-Ablauf prüfen
+        run: node scripts/test-release-workflow.js
       - run: npm ci --ignore-scripts
       - run: npm run dist
         env:
@@ -82,13 +86,33 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # „Kein Release“ nur, wenn gh release view mit Exit-Code 1 genau „release not found“ meldet UND die vollständige
+      # Release-Liste (mit Drafts) den Tag nicht enthält: gh (2.105) meldet „release not found“ auch, wenn nur eine
+      # seiner zwei Abfragen (veröffentlicht/Draft) leer war und die andere an Netz, 5xx oder Rate-Limit scheiterte.
+      # Jeder andere Fehler bricht ab, bevor eine Attestation für ein Release entsteht, das es vielleicht schon gibt.
       - name: Version aus package.json, vorhandenes Release prüfen
         id: v
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v$(node -p "require('./package.json').version")"
-          if ! draft=$(gh release view "$TAG" --json isDraft -q .isDraft); then
+          err=$(mktemp)
+          rc=0
+          draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>"$err") || rc=$?
+          cat "$err" >&2
+          if [ "$rc" -ne 0 ]; then
+            if [ "$rc" -ne 1 ] || [ "$(cat "$err")" != 'release not found' ]; then
+              echo "::error::gh release view $TAG ist gescheitert (Exit-Code $rc, nicht „release not found“) – Abbruch ohne Attestation"
+              exit 1
+            fi
+            if ! tags=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' --jq '.[].tag_name'); then
+              echo "::error::Release-Liste nicht abrufbar – Abbruch ohne Attestation"
+              exit 1
+            fi
+            if grep -Fxq -- "$TAG" <<<"$tags"; then
+              echo "::error::gh release view meldet „release not found“, die Release-Liste enthält $TAG aber – Abbruch ohne Attestation"
+              exit 1
+            fi
             echo "Kein Release $TAG – wird angelegt"
             exists=false
           elif [ "$draft" = true ]; then
