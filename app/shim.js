@@ -1,9 +1,16 @@
 // Stellt der App dieselben Schnittstellen bereit wie Claude (claude.use("desktop"/"downloads")), nur lokal.
+// Systemwerkzeuge über desktop.tools (Main-Prozess per IPC); im Renderer gibt es keinen Datei- und Prozesszugriff.
 (() => {
   const N = window.__native; if (!N) return;
   let mid = 0; const clicks = {};
   const conv = t => t.map(i => { const o = { ...i }; delete o.click; if (i.click) { o.id = 'm' + (++mid); clicks[o.id] = i.click; } if (i.submenu) o.submenu = conv(i.submenu); return o; });
   N.onMenu(id => clicks[id] && clicks[id]({}));
+  // Antwort des Main-Prozesses { ok: true, result } → Ergebnis; { error } → Exception mit der Meldung
+  const tool = (call) => async (input) => {
+    const r = await call(input);
+    if (!r || r.ok !== true) throw new Error((r && r.error) || 'Keine Antwort vom Systemwerkzeug');
+    return r.result;
+  };
   const ok = { 'full-access': 'granted', overlay: 'unavailable', shortcuts: 'unavailable', notifications: 'unavailable', 'menu-bar': 'unavailable' };
   const desktop = {
     install: { state: async () => 'installed', request: async () => 'installed' },
@@ -11,18 +18,8 @@
     window: { setOptions: async o => ({ applied: 'now', reloading: false, options: o }), getOptions: async () => ({ options: {}, applied: {} }) },
     app: { dock: { setIcon: async () => ({ written: false }) } },
     Menu: { setApplicationMenu: async t => { for (const k in clicks) delete clicks[k]; return N.menu(t ? conv(t) : null); } },
-    os: { platform: async () => N.platform(), tmpdir: async () => N.tmpdir() },
-    fs: { mkdir: N.mkdir, writeFile: N.writeFile, readFile: N.readFile, rm: N.rm },
-    childProcess: {
-      spawn(cmd, args) {
-        const L = { stdout: [], stderr: [], error: [], close: [], exit: [] };
-        let id = null;
-        const api = { stdout: { on: (_e, f) => L.stdout.push(f) }, stderr: { on: (_e, f) => L.stderr.push(f) }, on: (e, f) => (L[e] || (L[e] = [])).push(f), kill: async () => id && N.kill(id) };
-        try { id = N.spawn(cmd, args || [], (ev, d) => { (L[ev] || []).forEach(f => f(d)); if (ev === 'close') L.exit.forEach(f => f(d, null)); }); }
-        catch (e) { setTimeout(() => L.error.forEach(f => f(e))); }
-        return api;
-      }
-    }
+    os: { platform: async () => N.platform() },
+    tools: { ocr: tool(N.ocr), ner: tool(N.ner), heicToJpeg: tool(N.heicToJpeg) }
   };
   const downloads = {
     save: async ({ filename, data }) => {

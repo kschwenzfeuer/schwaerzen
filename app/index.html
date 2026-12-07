@@ -425,13 +425,7 @@ async function loadPdf(f,bytes){
   }
   return{kind:'pdf',pages};
 }
-const b64=u8=>{let s='';for(let i=0;i<u8.length;i+=32768)s+=String.fromCharCode.apply(null,u8.subarray(i,i+32768));return btoa(s)};
-async function heicToJpeg(f){
-  const dir=MAC.dir,a=`${dir}/in-${Date.now()}.heic`,o=`${dir}/out-${Date.now()}.jpg`;
-  await DK.fs.writeFile(a,b64(new Uint8Array(await f.arrayBuffer())),'base64');
-  try{await spawnP('/usr/bin/sips',['-s','format','jpeg',a,'--out',o]);return new Blob([await DK.fs.readFile(o)],{type:'image/jpeg'})}
-  finally{DK.fs.rm(a,{force:true}).catch(()=>{});DK.fs.rm(o,{force:true}).catch(()=>{})}
-}
+async function heicToJpeg(f){return new Blob([await DK.tools.heicToJpeg(new Uint8Array(await f.arrayBuffer()))],{type:'image/jpeg'})}
 async function loadImg(f){
   const heic=/\.(heic|heif)$/i.test(f.name)||/hei[cf]/i.test(f.type);let src=f,bmp;
   if(heic){if(!MAC||OS!=='darwin')throw new Error('HEIC geht nur in der Mac-App mit Texterkennung – sonst bitte als JPEG exportieren');src=await heicToJpeg(f)}
@@ -719,19 +713,8 @@ async function saveAll(){
   for(const d of S.docs){toast(`${d.name} wird geschwärzt …`,30000);const f=await exportDoc(d);const r=await doSave(suggest(d),f);if(r===null)return}
 }
 
-/* ---------- Mac tools (Vision OCR, NaturalLanguage, sips) ---------- */
-/* helper_fixed.js (tested on macOS 27.2): no Ref() out-params, Number() coercion, alpha flattening */
-const PS_HELPER=new TextDecoder().decode(Uint8Array.from(atob('IyBTY2h3YWVyemVuIC0gV2luZG93cy1UZXh0ZXJrZW5udW5nIChXaW5kb3dzLk1lZGlhLk9jciksIGtvbXBsZXR0IG9mZmxpbmUuCiMgQXVmcnVmOiBwb3dlcnNoZWxsLmV4ZSAtTm9Qcm9maWxlIC1FeGVjdXRpb25Qb2xpY3kgQnlwYXNzIC1GaWxlIG9jci13aW5kb3dzLnBzMSBvY3IgPGJpbGQucG5nPgojIEF1c2dhYmU6IHsibGluZXMiOlt7InQiOiJaZWlsZW50ZXh0IiwidyI6W1tzdGFydCxlbmRlLHgseSx3LGhdLC4uLl0sImIiOlt4LHksdyxoXX1dfSAgKG5vcm1pZXJ0IDAtMSwgVXJzcHJ1bmcgb2JlbiBsaW5rcykKcGFyYW0oW3N0cmluZ10kY21kLCBbc3RyaW5nXSRwYXRoKQokRXJyb3JBY3Rpb25QcmVmZXJlbmNlID0gJ1N0b3AnCltDb25zb2xlXTo6T3V0cHV0RW5jb2RpbmcgPSBbVGV4dC5FbmNvZGluZ106OlVURjgKZnVuY3Rpb24gT3V0LUpzb24oJG8pIHsgW0NvbnNvbGVdOjpPdXQuV3JpdGUoKENvbnZlcnRUby1Kc29uIC1JbnB1dE9iamVjdCAkbyAtRGVwdGggNiAtQ29tcHJlc3MpKSB9CnRyeSB7CiAgaWYgKCRjbWQgLW5lICdvY3InKSB7IE91dC1Kc29uIEB7IGVycm9yID0gJ251ciBvY3Igd2lyZCB1bnRlciBXaW5kb3dzIHVudGVyc3R1ZXR6dCcgfTsgZXhpdCAwIH0KICBBZGQtVHlwZSAtQXNzZW1ibHlOYW1lIFN5c3RlbS5SdW50aW1lLldpbmRvd3NSdW50aW1lCiAgJG51bGwgPSBbV2luZG93cy5TdG9yYWdlLlN0b3JhZ2VGaWxlLCBXaW5kb3dzLlN0b3JhZ2UsIENvbnRlbnRUeXBlID0gV2luZG93c1J1bnRpbWVdCiAgJG51bGwgPSBbV2luZG93cy5NZWRpYS5PY3IuT2NyRW5naW5lLCBXaW5kb3dzLkZvdW5kYXRpb24sIENvbnRlbnRUeXBlID0gV2luZG93c1J1bnRpbWVdCiAgJG51bGwgPSBbV2luZG93cy5HcmFwaGljcy5JbWFnaW5nLkJpdG1hcERlY29kZXIsIFdpbmRvd3MuR3JhcGhpY3MsIENvbnRlbnRUeXBlID0gV2luZG93c1J1bnRpbWVdCiAgJG51bGwgPSBbV2luZG93cy5HbG9iYWxpemF0aW9uLkxhbmd1YWdlLCBXaW5kb3dzLkdsb2JhbGl6YXRpb24sIENvbnRlbnRUeXBlID0gV2luZG93c1J1bnRpbWVdCiAgJGFzVGFzayA9IChbU3lzdGVtLldpbmRvd3NSdW50aW1lU3lzdGVtRXh0ZW5zaW9uc10uR2V0TWV0aG9kcygpIHwgV2hlcmUtT2JqZWN0IHsgJF8uTmFtZSAtZXEgJ0FzVGFzaycgLWFuZCAkXy5HZXRQYXJhbWV0ZXJzKCkuQ291bnQgLWVxIDEgLWFuZCAkXy5HZXRQYXJhbWV0ZXJzKClbMF0uUGFyYW1ldGVyVHlwZS5OYW1lIC1lcSAnSUFzeW5jT3BlcmF0aW9uYDEnIH0pWzBdCiAgZnVuY3Rpb24gQXdhaXQoJG9wLCBbVHlwZV0kdHlwZSkgeyAkdCA9ICRhc1Rhc2suTWFrZUdlbmVyaWNNZXRob2QoJHR5cGUpLkludm9rZSgkbnVsbCwgQCgkb3ApKTsgJHQuV2FpdCgtMSkgfCBPdXQtTnVsbDsgJHQuUmVzdWx0IH0KICAkZnVsbCA9IFtJTy5QYXRoXTo6R2V0RnVsbFBhdGgoJHBhdGgpCiAgJGZpbGUgPSBBd2FpdCAoW1dpbmRvd3MuU3RvcmFnZS5TdG9yYWdlRmlsZV06OkdldEZpbGVGcm9tUGF0aEFzeW5jKCRmdWxsKSkgKFtXaW5kb3dzLlN0b3JhZ2UuU3RvcmFnZUZpbGVdKQogICRzdHJlYW0gPSBBd2FpdCAoJGZpbGUuT3BlbkFzeW5jKFtXaW5kb3dzLlN0b3JhZ2UuRmlsZUFjY2Vzc01vZGVdOjpSZWFkKSkgKFtXaW5kb3dzLlN0b3JhZ2UuU3RyZWFtcy5JUmFuZG9tQWNjZXNzU3RyZWFtXSkKICAkZGVjID0gQXdhaXQgKFtXaW5kb3dzLkdyYXBoaWNzLkltYWdpbmcuQml0bWFwRGVjb2Rlcl06OkNyZWF0ZUFzeW5jKCRzdHJlYW0pKSAoW1dpbmRvd3MuR3JhcGhpY3MuSW1hZ2luZy5CaXRtYXBEZWNvZGVyXSkKICAkYm1wID0gQXdhaXQgKCRkZWMuR2V0U29mdHdhcmVCaXRtYXBBc3luYygpKSAoW1dpbmRvd3MuR3JhcGhpY3MuSW1hZ2luZy5Tb2Z0d2FyZUJpdG1hcF0pCiAgJGVuZyA9ICRudWxsCiAgdHJ5IHsgJGVuZyA9IFtXaW5kb3dzLk1lZGlhLk9jci5PY3JFbmdpbmVdOjpUcnlDcmVhdGVGcm9tTGFuZ3VhZ2UoW1dpbmRvd3MuR2xvYmFsaXphdGlvbi5MYW5ndWFnZV06Om5ldygnZGUtREUnKSkgfSBjYXRjaCB7fQogIGlmICgtbm90ICRlbmcpIHsgJGVuZyA9IFtXaW5kb3dzLk1lZGlhLk9jci5PY3JFbmdpbmVdOjpUcnlDcmVhdGVGcm9tVXNlclByb2ZpbGVMYW5ndWFnZXMoKSB9CiAgaWYgKC1ub3QgJGVuZykgeyBPdXQtSnNvbiBAeyBlcnJvciA9ICdLZWluZSBXaW5kb3dzLVRleHRlcmtlbm51bmcgaW5zdGFsbGllcnQgKEVpbnN0ZWxsdW5nZW4gPiBaZWl0IHVuZCBTcHJhY2hlID4gU3ByYWNoZSA+IERldXRzY2ggPiBPcHRpb25hbGUgRmVhdHVyZXM6IFRleHRlcmtlbm51bmcpJyB9OyBleGl0IDAgfQogICRyZXMgPSBBd2FpdCAoJGVuZy5SZWNvZ25pemVBc3luYygkYm1wKSkgKFtXaW5kb3dzLk1lZGlhLk9jci5PY3JSZXN1bHRdKQogICRXID0gW2RvdWJsZV0kZGVjLlBpeGVsV2lkdGg7ICRIID0gW2RvdWJsZV0kZGVjLlBpeGVsSGVpZ2h0CiAgJGxpbmVzID0gTmV3LU9iamVjdCBTeXN0ZW0uQ29sbGVjdGlvbnMuQXJyYXlMaXN0CiAgZm9yZWFjaCAoJGwgaW4gJHJlcy5MaW5lcykgewogICAgJHRleHQgPSAnJzsgJHdvcmRzID0gTmV3LU9iamVjdCBTeXN0ZW0uQ29sbGVjdGlvbnMuQXJyYXlMaXN0CiAgICAkeDAgPSAxZTk7ICR5MCA9IDFlOTsgJHgxID0gLTFlOTsgJHkxID0gLTFlOQogICAgZm9yZWFjaCAoJHdkIGluICRsLldvcmRzKSB7CiAgICAgIGlmICgkdGV4dC5MZW5ndGggLWd0IDApIHsgJHRleHQgKz0gJyAnIH0KICAgICAgJHN0YXJ0ID0gJHRleHQuTGVuZ3RoOyAkdGV4dCArPSAkd2QuVGV4dAogICAgICAkciA9ICR3ZC5Cb3VuZGluZ1JlY3QKICAgICAgW3ZvaWRdJHdvcmRzLkFkZChAKCRzdGFydCwgJHRleHQuTGVuZ3RoLCAoJHIuWCAvICRXKSwgKCRyLlkgLyAkSCksICgkci5XaWR0aCAvICRXKSwgKCRyLkhlaWdodCAvICRIKSkpCiAgICAgICR4MCA9IFtNYXRoXTo6TWluKCR4MCwgJHIuWCk7ICR5MCA9IFtNYXRoXTo6TWluKCR5MCwgJHIuWSk7ICR4MSA9IFtNYXRoXTo6TWF4KCR4MSwgJHIuWCArICRyLldpZHRoKTsgJHkxID0gW01hdGhdOjpNYXgoJHkxLCAkci5ZICsgJHIuSGVpZ2h0KQogICAgfQogICAgaWYgKCR3b3Jkcy5Db3VudCAtZXEgMCkgeyBjb250aW51ZSB9CiAgICBbdm9pZF0kbGluZXMuQWRkKEB7IHQgPSAkdGV4dDsgdyA9IEAoJHdvcmRzLlRvQXJyYXkoKSk7IGIgPSBAKCgkeDAgLyAkVyksICgkeTAgLyAkSCksICgoJHgxIC0gJHgwKSAvICRXKSwgKCgkeTEgLSAkeTApIC8gJEgpKSB9KQogIH0KICBPdXQtSnNvbiBAeyBsaW5lcyA9IEAoJGxpbmVzLlRvQXJyYXkoKSkgfQp9IGNhdGNoIHsKICBPdXQtSnNvbiBAeyBlcnJvciA9IFtzdHJpbmddJF8uRXhjZXB0aW9uLk1lc3NhZ2UgfQp9Cg=='),c=>c.charCodeAt(0)));
-const HELPER=new TextDecoder().decode(Uint8Array.from(atob('T2JqQy5pbXBvcnQoJ0ZvdW5kYXRpb24nKTsKLy8gSlhBIHJldHVybnMgTlNVSW50ZWdlciB2YWx1ZXMgKGNvdW50LCBsZW5ndGgsIE5TUmFuZ2UubG9jYXRpb24vbGVuZ3RoKSBhcyBzdHJpbmdzIC0+IGFsd2F5cyBjb2VyY2Ugd2l0aCBuKCkuCmZ1bmN0aW9uIG4odil7cmV0dXJuIE51bWJlcih2KX0KZnVuY3Rpb24gcmVjdChyKXtjb25zdCB4PW4oci5vcmlnaW4ueCkseT1uKHIub3JpZ2luLnkpLHc9bihyLnNpemUud2lkdGgpLGg9bihyLnNpemUuaGVpZ2h0KTtyZXR1cm5beCwxLXktaCx3LGhdfQovLyBWaXNpb24gaWdub3JlcyBhbHBoYTogdHJhbnNwYXJlbnQgUE5HcyAoZS5nLiByZW5kZXJlZCBQREYgcGFnZXMpIGJlY29tZSBibGFjay1vbi1ibGFjay4gRmxhdHRlbiBvbnRvIHdoaXRlIGZpcnN0LgpmdW5jdGlvbiBoYW5kbGVyKHBhdGgpe09iakMuaW1wb3J0KCdWaXNpb24nKTtPYmpDLmltcG9ydCgnQXBwS2l0Jyk7CiBjb25zdCBkYXRhPSQuTlNEYXRhLmRhdGFXaXRoQ29udGVudHNPZkZpbGUocGF0aCk7aWYoZGF0YS5pc05pbCgpKXRocm93IG5ldyBFcnJvcignQmlsZCBuaWNodCBsZXNiYXInKTsKIGNvbnN0IHJlcD0kLk5TQml0bWFwSW1hZ2VSZXAuaW1hZ2VSZXBXaXRoRGF0YShkYXRhKTsKIGlmKHJlcC5pc05pbCgpfHwhcmVwLmhhc0FscGhhKXJldHVybiAkLlZOSW1hZ2VSZXF1ZXN0SGFuZGxlci5hbGxvYy5pbml0V2l0aERhdGFPcHRpb25zKGRhdGEsJC5OU0RpY3Rpb25hcnkuZGljdGlvbmFyeSk7CiBjb25zdCB3PW4ocmVwLnBpeGVsc1dpZGUpLGg9bihyZXAucGl4ZWxzSGlnaCkscj17b3JpZ2luOnt4OjAseTowfSxzaXplOnt3aWR0aDp3LGhlaWdodDpofX0sej17b3JpZ2luOnt4OjAseTowfSxzaXplOnt3aWR0aDowLGhlaWdodDowfX07CiBjb25zdCBmbGF0PSQuTlNCaXRtYXBJbWFnZVJlcC5hbGxvYy5pbml0V2l0aEJpdG1hcERhdGFQbGFuZXNQaXhlbHNXaWRlUGl4ZWxzSGlnaEJpdHNQZXJTYW1wbGVTYW1wbGVzUGVyUGl4ZWxIYXNBbHBoYUlzUGxhbmFyQ29sb3JTcGFjZU5hbWVCeXRlc1BlclJvd0JpdHNQZXJQaXhlbChudWxsLHcsaCw4LDQsdHJ1ZSxmYWxzZSwkLk5TRGV2aWNlUkdCQ29sb3JTcGFjZSwwLDApOwogJC5OU0dyYXBoaWNzQ29udGV4dC5zYXZlR3JhcGhpY3NTdGF0ZTskLk5TR3JhcGhpY3NDb250ZXh0LnNldEN1cnJlbnRDb250ZXh0KCQuTlNHcmFwaGljc0NvbnRleHQuZ3JhcGhpY3NDb250ZXh0V2l0aEJpdG1hcEltYWdlUmVwKGZsYXQpKTsKICQuTlNDb2xvci53aGl0ZUNvbG9yLnNldEZpbGw7JC5OU0JlemllclBhdGguZmlsbFJlY3Qocik7CiByZXAuZHJhd0luUmVjdEZyb21SZWN0T3BlcmF0aW9uRnJhY3Rpb25SZXNwZWN0RmxpcHBlZEhpbnRzKHIseiwyLypTb3VyY2VPdmVyKi8sMSxmYWxzZSwkKCkpOwogJC5OU0dyYXBoaWNzQ29udGV4dC5yZXN0b3JlR3JhcGhpY3NTdGF0ZTsKIHJldHVybiAkLlZOSW1hZ2VSZXF1ZXN0SGFuZGxlci5hbGxvYy5pbml0V2l0aERhdGFPcHRpb25zKGZsYXQucmVwcmVzZW50YXRpb25Vc2luZ1R5cGVQcm9wZXJ0aWVzKDQvKlBORyovLCQuTlNEaWN0aW9uYXJ5LmRpY3Rpb25hcnkpLCQuTlNEaWN0aW9uYXJ5LmRpY3Rpb25hcnkpfQpmdW5jdGlvbiBvY3IocGF0aCl7Y29uc3QgaD1oYW5kbGVyKHBhdGgpO2NvbnN0IHE9JC5WTlJlY29nbml6ZVRleHRSZXF1ZXN0LmFsbG9jLmluaXQ7cS5yZWNvZ25pdGlvbkxldmVsPTA7cS51c2VzTGFuZ3VhZ2VDb3JyZWN0aW9uPXRydWU7dHJ5e3EucmVjb2duaXRpb25MYW5ndWFnZXM9JChbJ2RlLURFJywnZW4tVVMnXSl9Y2F0Y2goZSl7fQogaWYoIWgucGVyZm9ybVJlcXVlc3RzRXJyb3IoJChbcV0pLG51bGwpKXRocm93IG5ldyBFcnJvcignVmlzaW9uLUZlaGxlcicpO2NvbnN0IHJlcz1xLnJlc3VsdHMsbGluZXM9W10sbnI9cmVzLmlzTmlsKCk/MDpuKHJlcy5jb3VudCk7CiBmb3IobGV0IGk9MDtpPG5yO2krKyl7Y29uc3Qgbz1yZXMub2JqZWN0QXRJbmRleChpKSxjcz1vLnRvcENhbmRpZGF0ZXMoMSk7aWYobihjcy5jb3VudCk8MSljb250aW51ZTtjb25zdCBjPWNzLm9iamVjdEF0SW5kZXgoMCksdD1PYmpDLnVud3JhcChjLnN0cmluZyksdz1bXTtjb25zdCByZT0vXFMrL2c7bGV0IG07CiAgd2hpbGUoKG09cmUuZXhlYyh0KSkpe3RyeXtjb25zdCBiPWMuYm91bmRpbmdCb3hGb3JSYW5nZUVycm9yKHtsb2NhdGlvbjptLmluZGV4LGxlbmd0aDptWzBdLmxlbmd0aH0sbnVsbCk7aWYoYiYmIWIuaXNOaWwoKSl3LnB1c2goW20uaW5kZXgsbS5pbmRleCttWzBdLmxlbmd0aF0uY29uY2F0KHJlY3QoYi5ib3VuZGluZ0JveCkpKX1jYXRjaChlKXt9fQogIGxpbmVzLnB1c2goe3Q6dCx3OncsYjpyZWN0KG8uYm91bmRpbmdCb3gpfSl9CiByZXR1cm57bGluZXM6bGluZXN9fQovLyBObyBSZWYoKSBvdXQtcGFyYW0gZm9yIHRva2VuUmFuZ2VzIChzZWdmYXVsdHMgaW4gSlhBIGJyaWRnZSkgLT4gZW51bWVyYXRlIHdpdGggYSBibG9jayBpbnN0ZWFkLgpmdW5jdGlvbiBuZXIocGF0aCl7T2JqQy5pbXBvcnQoJ05hdHVyYWxMYW5ndWFnZScpO2NvbnN0IHM9JC5OU1N0cmluZy5zdHJpbmdXaXRoQ29udGVudHNPZkZpbGVFbmNvZGluZ0Vycm9yKHBhdGgsJC5OU1VURjhTdHJpbmdFbmNvZGluZyxudWxsKTtpZihzLmlzTmlsKCkpdGhyb3cgbmV3IEVycm9yKCdUZXh0IG5pY2h0IGxlc2JhcicpOwogY29uc3QgdGc9JC5OTFRhZ2dlci5hbGxvYy5pbml0V2l0aFRhZ1NjaGVtZXMoJChbJC5OTFRhZ1NjaGVtZU5hbWVUeXBlXSkpO3RnLnN0cmluZz1zO2NvbnN0IHI9e2xvY2F0aW9uOjAsbGVuZ3RoOm4ocy5sZW5ndGgpfTt0cnl7dGcuc2V0TGFuZ3VhZ2VSYW5nZSgkLk5MTGFuZ3VhZ2VHZXJtYW4scil9Y2F0Y2goZSl7fQogY29uc3Qgb3V0PVtdOy8vIDIyID0gT21pdFB1bmN0dWF0aW9ufE9taXRXaGl0ZXNwYWNlfEpvaW5OYW1lcwogdGcuZW51bWVyYXRlVGFnc0luUmFuZ2VVbml0U2NoZW1lT3B0aW9uc1VzaW5nQmxvY2sociwkLk5MVG9rZW5Vbml0V29yZCwkLk5MVGFnU2NoZW1lTmFtZVR5cGUsMjIsZnVuY3Rpb24odGFnLHJhbmdlLHN0b3ApewogIGlmKCF0YWd8fHRhZy5pc05pbCgpKXJldHVybjtjb25zdCB0PU9iakMudW53cmFwKHRhZyk7aWYodCE9PSdQZXJzb25hbE5hbWUnJiZ0IT09J09yZ2FuaXphdGlvbk5hbWUnJiZ0IT09J1BsYWNlTmFtZScpcmV0dXJuO2NvbnN0IGE9bihyYW5nZS5sb2NhdGlvbik7b3V0LnB1c2goW2EsYStuKHJhbmdlLmxlbmd0aCksdF0pfSk7CiByZXR1cm57ZW50czpvdXR9fQpmdW5jdGlvbiBydW4oYSl7dHJ5e3JldHVybiBKU09OLnN0cmluZ2lmeShhWzBdPT09J29jcic/b2NyKGFbMV0pOmFbMF09PT0nbmVyJz9uZXIoYVsxXSk6e2Vycm9yOic/J30pfWNhdGNoKGUpe3JldHVybiBKU09OLnN0cmluZ2lmeSh7ZXJyb3I6U3RyaW5nKGUmJmUubWVzc2FnZXx8ZSl9KX19Cg=='),c=>c.charCodeAt(0)));
-function spawnP(cmd,args,ms=120000){
-  return new Promise((res,rej)=>{let out='',err='',done=false;const p=DK.childProcess.spawn(cmd,args);
-    const fin=(f,v)=>{if(done)return;done=true;clearTimeout(to);f(v)};
-    const to=setTimeout(()=>{p.kill().catch(()=>{});fin(rej,new Error('Zeitüberschreitung'))},ms);
-    p.stdout.on('data',d=>out+=d);p.stderr.on('data',d=>err+=d);p.on('error',e=>fin(rej,e));
-    const end=code=>code===0?fin(res,out):fin(rej,new Error((err||out||'Fehlercode '+code).trim().slice(0,240)));p.on('close',end);p.on('exit',c=>setTimeout(()=>end(c),300));
-  });
-}
-async function macRun(cmd,file){const out=OS==='win32'?await spawnP('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',MAC.helper,cmd,file]):await spawnP('/usr/bin/osascript',['-l','JavaScript',MAC.helper,cmd,file]);const j=JSON.parse(out.trim());if(j.error)throw new Error(j.error);return j}
+/* ---------- System tools (Vision/Windows OCR, NaturalLanguage, sips) – run in the main process via DK.tools ---------- */
+const pngBytes=c=>new Promise((res,rej)=>c.toBlob(b=>b?b.arrayBuffer().then(a=>res(new Uint8Array(a)),rej):rej(new Error('Bild konnte nicht erzeugt werden')),'image/png'));
 function ocrToChars(res){
   let s='';const cb=[];const lines=res.lines.slice().sort((a,b)=>Math.abs(a.b[1]-b.b[1])<a.b[3]*.5?a.b[0]-b.b[0]:a.b[1]-b.b[1]);
   lines.forEach((L,li)=>{if(s){s+='\n';cb.push(null)}const t=L.t,W=L.w.length?L.w:[[0,t.length,...L.b]];
@@ -746,11 +729,9 @@ async function selfTest(){
   S.diag='Selbsttest läuft …';renderMac();const r=[];
   try{const c=document.createElement('canvas');c.width=1400;c.height=360;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,1400,360);x.fillStyle='#000';x.font='44px Helvetica';
     x.fillText('Sehr geehrte Frau Petra Müller,',40,90);x.fillText('Ihre Kundennummer 4471-208-93.',40,170);x.fillText('Thomas Krüger, Stadtwerke Köln GmbH',40,250);
-    const pth=MAC.dir+'/selftest.png';await DK.fs.writeFile(pth,c.toDataURL('image/png').split(',')[1],'base64');
-    const o=await macRun('ocr',pth);r.push(`Texterkennung: ${o.lines.length} von 3 Zeilen`);DK.fs.rm(pth,{force:true}).catch(()=>{})}
+    const o=await DK.tools.ocr(await pngBytes(c));r.push(`Texterkennung: ${o.lines.length} von 3 Zeilen`)}
   catch(e){r.push('Texterkennung: Fehler – '+e.message)}
-  if(NER_OK())try{const pth=MAC.dir+'/selftest.txt';await DK.fs.writeFile(pth,'Sehr geehrte Frau Petra Müller, Thomas Krüger von der Stadtwerke Köln GmbH hat angerufen.','utf8');
-    const o=await macRun('ner',pth);r.push(`Namenserkennung: ${o.ents.length} Treffer`);DK.fs.rm(pth,{force:true}).catch(()=>{})}
+  if(NER_OK())try{const o=await DK.tools.ner('Sehr geehrte Frau Petra Müller, Thomas Krüger von der Stadtwerke Köln GmbH hat angerufen.');r.push(`Namenserkennung: ${o.ents.length} Treffer`)}
   catch(e){r.push('Namenserkennung: Fehler – '+e.message)}
   S.diag=r.join(' · ');renderMac();
 }
@@ -759,10 +740,8 @@ async function ocrDoc(d){
   for(const[i,p]of todo.entries()){
     if(todo.length>1)toast(`${d.name}: Texterkennung ${i+1} von ${todo.length} …`,10000);
     const c=document.createElement('canvas');await p.draw(c,Math.min(Math.max(p.hiW,1600),3000));
-    const path=`${MAC.dir}/ocr-${d.id}-${d.pages.indexOf(p)}.png`;
-    await DK.fs.writeFile(path,c.toDataURL('image/png').split(',')[1],'base64');c.width=0;
-    try{const r=await macRun('ocr',path);const{chars,cb}=ocrToChars(r);p.chars=chars;p.cb=cb;p._li=null;p.ner=null;p.ocr=true;p.scan=!chars.trim()}
-    finally{DK.fs.rm(path,{force:true}).catch(()=>{})}
+    const png=await pngBytes(c);c.width=0;
+    const r=await DK.tools.ocr(png);const{chars,cb}=ocrToChars(r);p.chars=chars;p.cb=cb;p._li=null;p.ner=null;p.ocr=true;p.scan=!chars.trim();
   }
   await applyAll([d]);renderTerms();renderSide();if(S.docs[S.cur]===d){refreshLabels();redrawBoxes()}
   const n=todo.filter(p=>p.ocr&&!p.scan).length;toast(`${d.name}: Text auf ${n} ${n===1?'Seite':'Seiten'} erkannt${S.terms.length?' und Suchbegriffe angewendet':''}`,3500);
@@ -772,8 +751,7 @@ async function ensureNer(docs){
   const todo=allPages(docs).filter(p=>p.chars&&p.chars.trim()&&!p.ner);
   for(const[i,p]of todo.entries()){
     if(todo.length>2)toast(`Namenserkennung: Seite ${i+1} von ${todo.length} …`,8000);
-    const path=`${MAC.dir}/ner-${Date.now()}-${i}.txt`;await DK.fs.writeFile(path,p.chars,'utf8');
-    try{p.ner=(await macRun('ner',path)).ents}finally{DK.fs.rm(path,{force:true}).catch(()=>{})}
+    p.ner=(await DK.tools.ner(p.chars)).ents;
   }
 }
 let MAC_ERR='';
@@ -804,10 +782,8 @@ async function checkMac(){
 }
 async function initMac(){
   if(MAC)return;
-  const dir=(await DK.os.tmpdir()).replace(/\/$/,'')+'/schwaerzen-app';
-  await DK.fs.mkdir(dir,{recursive:true});
-  const f=OS==='win32'?'helper.ps1':'helper.js';await DK.fs.writeFile(dir+'/'+f,OS==='win32'?PS_HELPER:HELPER,'utf8');
-  MAC={dir,helper:dir+'/'+f};
+  if(!DK||!DK.tools)throw new Error('Systemwerkzeuge nicht verfügbar');
+  MAC={};
 }
 function menu(){return[
   {label:'Ablage',submenu:[{label:'Öffnen …',accelerator:'CmdOrCtrl+O',click:()=>act('open')},{type:'separator'},{label:'Speichern …',accelerator:'CmdOrCtrl+S',click:()=>act('save')},{label:'Alle speichern',accelerator:'Alt+CmdOrCtrl+S',click:()=>act('saveall')}]},
@@ -826,8 +802,8 @@ function icon(){
 }
 
 /* ---------- start ---------- */
-const APPV='11';
-$('#ver').textContent=`App-Version ${APPV} · Helper 0548bc3`;
+const APPV='12';
+$('#ver').textContent=`App-Version ${APPV}`;
 $('#logo').src=icon();
 S.docs.push(makeSample());S.cur=0;renderAll(true);renderMac();
 if(!window.pdfjsLib||!window.jspdf)toast('PDF-Bausteine konnten nicht geladen werden. Bitte neu laden.',6000);

@@ -108,14 +108,14 @@ test('native-tools.js lädt kein electron', () => {
   assert.doesNotMatch(src, /require\(\s*['"]electron['"]\s*\)/);
 });
 
-test('scripts/ocr-mac.js und ocr-windows.ps1 entsprechen den in app/index.html eingebetteten Helpern', () => {
+// Die Helper gibt es nur noch als Dateien (scripts/, im Paket helpers/); der Renderer startet keine Programme mehr.
+test('app/index.html bettet keine Helper ein', () => {
   const html = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
-  // Der Windows-Runner checkt Textdateien mit CRLF aus (core.autocrlf); die eingebetteten Helper haben LF.
-  const lf = (b) => b.toString('utf8').replace(/\r\n/g, '\n');
-  for (const [name, file] of [['HELPER', 'ocr-mac.js'], ['PS_HELPER', 'ocr-windows.ps1']]) {
-    const m = html.match(new RegExp(`const ${name}=new TextDecoder\\(\\)\\.decode\\(Uint8Array\\.from\\(atob\\('([A-Za-z0-9+/=]+)'\\)`));
-    if (!m) continue; // nicht mehr eingebettet (Renderer nutzt dann nur noch den Main-Prozess)
-    assert.equal(lf(fs.readFileSync(path.join(SCRIPTS, file))), lf(Buffer.from(m[1], 'base64')), `${file} weicht von ${name} ab`);
+  assert.doesNotMatch(html, /HELPER|atob\(|osascript|powershell/i);
+  for (const file of ['ocr-mac.js', 'ocr-windows.ps1']) {
+    // keine base64-Kopie eines Helpers, auch nicht unter anderem Namen (Anfang der Datei als base64)
+    const text = fs.readFileSync(path.join(SCRIPTS, file), 'utf8').replace(/\r\n/g, '\n');
+    assert.ok(!html.includes(Buffer.from(text.slice(0, 120)).toString('base64').slice(0, 80)), `${file} ist eingebettet`);
   }
 });
 

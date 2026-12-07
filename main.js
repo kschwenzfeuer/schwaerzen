@@ -12,6 +12,9 @@ const tools = createTools({
   helperDir: app.isPackaged ? path.join(process.resourcesPath, 'helpers') : path.join(__dirname, 'scripts')
 });
 
+// Jeder Renderer läuft in der Chromium-Sandbox (auch Fenster, die kein sandbox: true angeben); Systemwerkzeuge nur über IPC.
+app.enableSandbox();
+
 let win;
 function createWindow() {
   win = new BrowserWindow({
@@ -21,7 +24,7 @@ function createWindow() {
     ...(isMac
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 20, y: 20 }, vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000' }
       : { backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e20' : '#e8e8eb', autoHideMenuBar: false }),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false, nodeIntegration: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false }
   });
   win.loadFile(APP_PAGE);
   // Links extern öffnen, nie im App-Fenster navigieren

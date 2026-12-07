@@ -3,17 +3,18 @@
 App zum Schwärzen von PDFs und Bildern für Mac und Windows (Electron). Alles läuft lokal, die App stellt keine Internetverbindung her – das muss so bleiben (Kanzleien, § 203 StGB).
 
 ## Aufbau
-- `app/index.html` – die komplette App in einer Datei: Oberfläche (CSS), Erkennungsmuster (`RE`, `PRESETS`), Zeichen-/Positionsmodell (`buildChars`, `rangeBoxes`), Export (`exportDoc`), Vorschau mit Prüfungen (`preview`), macOS/Windows-Werkzeuge (`HELPER`, `PS_HELPER`, `macRun`, `ocrDoc`, `ensureNer`).
-- `app/shim.js` – stellt `window.claude.use("desktop" | "downloads")` lokal bereit (die App stammt aus einem Claude-Artifact und nutzt diese Schnittstellen).
-- `preload.js` – Brücke zu Node: Temp-Dateien, Start von `osascript`/`sips` (Mac) bzw. `powershell.exe` (Windows). Nur diese Programme sind erlaubt.
-- `main.js` – Fenster, Speichern-Dialog, Menü; blockiert alle Netzwerkzugriffe. IPC `tools:ocr`, `tools:ner`, `tools:heic` → `native-tools.js`, nur für den Hauptframe des App-Fensters mit `app/index.html` (`isAppFrame`, Pfadvergleich statt URL-String).
-- `native-tools.js` – Texterkennung, Namenserkennung und HEIC → JPEG im Main-Prozess (ohne `electron`, testbar mit `node --test`): nimmt nur Bytes/Text, prüft sie (PNG ≤ 64 MB, Text ≤ 2 MB nur Mac, HEIC ≤ 100 MB nur Mac), eigenes `schwaerzen-*`-Temp-Verzeichnis je Aufruf, feste Programme und Argumente ohne Shell, 120 s Timeout, höchstens 2 parallel; `sweep()` beim Start, `dispose()` beim Beenden. Der Renderer nutzt es noch nicht (ruft weiter über `preload.js` auf).
+- `app/index.html` – die komplette App in einer Datei: Oberfläche (CSS), Erkennungsmuster (`RE`, `PRESETS`), Zeichen-/Positionsmodell (`buildChars`, `rangeBoxes`), Export (`exportDoc`), Vorschau mit Prüfungen (`preview`), Systemwerkzeuge über `DK.tools` (`pngBytes`, `ocrDoc`, `ensureNer`, `heicToJpeg`, `selfTest`). Kein Datei- und Prozesszugriff; läuft nicht mehr als Claude-Artifact.
+- `app/shim.js` – stellt `window.claude.use("desktop" | "downloads")` lokal bereit (die App stammt aus einem Claude-Artifact und nutzt diese Schnittstellen); `desktop.tools` = `{ ocr, ner, heicToJpeg }` über `window.__native`, `{ error }` aus dem Main-Prozess wird zur Exception mit der Meldung.
+- `preload.js` – Brücke zum Main-Prozess, läuft in der Chromium-Sandbox und lädt nur `electron`: `window.__native` = `platform`, `ocr`, `ner`, `heicToJpeg`, `save`, `menu`, `onMenu`; die Werkzeuge per `ipcRenderer.invoke('tools:ocr' | 'tools:ner' | 'tools:heic')`.
+- `main.js` – Fenster (`sandbox: true`, `app.enableSandbox()` vor `whenReady`), Speichern-Dialog, Menü; blockiert alle Netzwerkzugriffe. IPC `tools:ocr`, `tools:ner`, `tools:heic` → `native-tools.js`, nur für den Hauptframe des App-Fensters mit `app/index.html` (`isAppFrame`, Pfadvergleich statt URL-String).
+- `native-tools.js` – Texterkennung, Namenserkennung und HEIC → JPEG im Main-Prozess (ohne `electron`, testbar mit `node --test`): nimmt nur Bytes/Text, prüft sie (PNG ≤ 64 MB, Text ≤ 2 MB nur Mac, HEIC ≤ 100 MB nur Mac), eigenes `schwaerzen-*`-Temp-Verzeichnis je Aufruf, feste Programme und Argumente ohne Shell, 120 s Timeout, höchstens 2 parallel; `sweep()` beim Start, `dispose()` beim Beenden.
 - `app/vendor/` – pdf.js 3.11.174 und jsPDF 2.5.1, mitgeliefert (kein CDN).
-- `scripts/ocr-windows.ps1` – Windows-Texterkennung; ist base64-kodiert als `PS_HELPER` in `app/index.html` eingebettet. Nach Änderungen neu einbetten.
-- `scripts/ocr-mac.js` – der Mac-Helper (JXA für Vision/NaturalLanguage), byte-gleich base64-kodiert als `HELPER` in `app/index.html`. Beide Helper liegen im Build unter `Contents/Resources/helpers/` bzw. `resources\helpers\` (`extraResources`); `npm test` prüft, dass sie den eingebetteten entsprechen. JXA-Fallstricke: keine `Ref()`-Out-Parameter für Objekte (Absturz), NSUInteger kommen als Strings (`Number()`), PNGs mit Alphakanal vor Vision auf Weiß legen.
+- `scripts/ocr-windows.ps1` – Windows-Texterkennung.
+- `scripts/ocr-mac.js` – der Mac-Helper (JXA für Vision/NaturalLanguage). Beide Helper liegen im Build unter `Contents/Resources/helpers/` bzw. `resources\helpers\` (`extraResources`) und nur dort (`npm test` prüft, dass `app/index.html` keinen einbettet). JXA-Fallstricke: keine `Ref()`-Out-Parameter für Objekte (Absturz), NSUInteger kommen als Strings (`Number()`), PNGs mit Alphakanal vor Vision auf Weiß legen.
 
 ## Grundsätze
 - Beim Speichern wird jede Seite gerastert und die Balken werden eingebrannt; das Ergebnis enthält keinen Text, keine Annotationen, keine Metadaten. Diese Eigenschaft nie aufweichen; die Prüfungen in `preview()` müssen echt bleiben.
+- Der Renderer läuft in der Sandbox ohne Node: kein Dateizugriff, kein Start von Programmen. Neue Systemfunktionen nur als feste IPC-Kanäle mit Eingabeprüfung im Main-Prozess (wie `native-tools.js`), keine generische Brücke.
 - Seitentext liegt in `page.chars` (Zeilen mit `\n` getrennt) mit einer Box pro Zeichen in `page.cb` (`[x,y,w,h,zeilenId]`, normiert 0–1).
 
 ## Entwickeln
