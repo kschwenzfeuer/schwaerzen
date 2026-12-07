@@ -1,7 +1,8 @@
 // Tests für native-tools.js: `npm test` (node --test). Mit einer Spawn-Attrappe: Eingabeprüfung, Argument-Arrays,
 // Temp-Verzeichnisse bei Erfolg/Fehler/Zeitüberschreitung, Warteschlange, sweep, dispose, isAppFrame.
 // Mit SCHWAERZEN_NATIVE_TESTS=1 zusätzlich die echten Systemwerkzeuge: macOS Vision/NaturalLanguage/sips,
-// Windows Windows.Media.Ocr (fehlt die Windows-Texterkennung, gilt der Test als übersprungen).
+// Windows Windows.Media.Ocr (fehlt die Windows-Texterkennung, gilt der Test als übersprungen). Die Namenserkennung gilt
+// ohne Treffer nur dann als übersprungen, wenn macOS NameType für Deutsch nicht als verfügbar meldet.
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -418,6 +419,78 @@ const assertOcr = (r) => {
   assert.ok(r.lines[0].w.length >= 2 && r.lines[0].w[0].length === 6, 'Wortkästen fehlen');
 };
 
+// Welche Tag-Schemes meldet NaturalLanguage auf diesem Mac für Wörter auf Deutsch und Englisch
+// (NLTagger.availableTagSchemesForUnit:language:)? Fehlen die Assets eines Modells, fehlt sein Scheme in der Liste.
+// Nur Abfrage: Einen Asset-Status ohne Laden gibt es nicht (requestAssetsForLanguage lädt nach) – weder App noch Test
+// laden Assets herunter.
+const NL_SCHEMES_JXA = "ObjC.import('Foundation');ObjC.import('NaturalLanguage');function run(){"
+  + 'const s=(l)=>ObjC.deepUnwrap($.NLTagger.availableTagSchemesForUnitLanguage($.NLTokenUnitWord,l))||[];'
+  + 'return JSON.stringify({os:ObjC.unwrap($.NSProcessInfo.processInfo.operatingSystemVersionString),de:s($.NLLanguageGerman),en:s($.NLLanguageEnglish)})}';
+function macNlSchemes() {
+  try {
+    return JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', NL_SCHEMES_JXA], { encoding: 'utf8', timeout: 30000 }));
+  } catch (e) {
+    return { os: `Darwin ${os.release()}`, error: String((e && e.message) || e).split('\n')[0] };
+  }
+}
+const describeNl = (nl) => `macOS ${nl.os}; Tag-Schemes für Wörter – `
+  + (nl.error ? `Abfrage gescheitert: ${nl.error}` : ['de', 'en'].map((l) => `${l}: ${(nl[l] || []).join(', ') || '(keine)'}`).join('; '));
+
+// NER mit den echten Werkzeugen: Diagnose (macOS-Version, Schemes für de/en) steht immer im Test-Log. Treffer → bestanden.
+// Ohne Treffer gilt der Test nur dann als übersprungen, wenn macOS NameType für Deutsch nicht als verfügbar meldet
+// (wie „Keine Windows-Texterkennung“); meldet es NameType oder scheitert die Abfrage, bleibt er rot.
+// `querySchemes` ist austauschbar, damit sich die Entscheidung ohne echte Abfrage prüfen lässt.
+async function nerIntegration(t, tools, querySchemes) {
+  const nl = querySchemes();
+  const info = describeNl(nl);
+  t.diagnostic(info);
+  const r = await tools.ner('Sehr geehrte Frau Petra Müller, Thomas Krüger von der Stadtwerke Köln GmbH hat angerufen.');
+  t.diagnostic(`Treffer: ${JSON.stringify(r.ents)}`);
+  if (r.ents.length >= 1) return;
+  if (!nl.error && Array.isArray(nl.de) && !nl.de.includes('NameType')) {
+    t.skip(`Keine Namenserkennung für Deutsch auf diesem Mac (NameType nicht verfügbar) – ${info}`);
+    return;
+  }
+  assert.fail(`keine Treffer – ${info}`);
+}
+
+test('NER-Integration: übersprungen nur, wenn macOS NameType für Deutsch nicht meldet', async (t) => {
+  const OS = 'Version 26.1 (Build 25B78)';
+  const ALL = ['Language', 'Script', 'TokenType', 'NameType', 'LexicalClass', 'NameTypeOrLexicalClass', 'Lemma'];
+  const BASIC = ['Language', 'Script', 'TokenType'];
+  // Attrappe für den Testkontext: zeichnet Diagnose und Überspringen auf
+  const check = async (behave, nl) => {
+    const { tools } = setup(t, behave);
+    const ctx = { log: [], skipped: null, diagnostic(m) { this.log.push(m); }, skip(m) { this.skipped = m; } };
+    await nerIntegration(ctx, tools, () => nl);
+    return ctx;
+  };
+  const hits = answer(NER_OK);
+  const none = answer({ ents: [] });
+
+  // Treffer: bestanden, Diagnose mit macOS-Version und Schemes für de und en
+  let ctx = await check(hits, { os: OS, de: ALL, en: ALL });
+  assert.equal(ctx.skipped, null);
+  assert.equal(ctx.log[0], `macOS ${OS}; Tag-Schemes für Wörter – de: ${ALL.join(', ')}; en: ${ALL.join(', ')}`);
+  assert.equal(ctx.log[1], `Treffer: ${JSON.stringify(NER_OK.ents)}`);
+  // Treffer zählen auch, wenn NameType nicht gemeldet wird
+  assert.equal((await check(hits, { os: OS, de: [], en: [] })).skipped, null);
+
+  // Verfügbarkeitsabfrage leer bzw. ohne NameType für Deutsch, keine Treffer: übersprungen mit Version und Schemes
+  ctx = await check(none, { os: OS, de: [], en: [] });
+  assert.equal(ctx.skipped, `Keine Namenserkennung für Deutsch auf diesem Mac (NameType nicht verfügbar) – macOS ${OS}; Tag-Schemes für Wörter – de: (keine); en: (keine)`);
+  assert.deepEqual(ctx.log, [`macOS ${OS}; Tag-Schemes für Wörter – de: (keine); en: (keine)`, 'Treffer: []']);
+  ctx = await check(none, { os: OS, de: BASIC, en: ALL });
+  assert.match(ctx.skipped, /NameType nicht verfügbar.*de: Language, Script, TokenType; en: .*NameType/);
+
+  // NameType für Deutsch gemeldet und trotzdem keine Treffer: rot
+  await assert.rejects(check(none, { os: OS, de: ALL, en: BASIC }), /keine Treffer – macOS Version 26\.1 .*de: .*NameType/);
+  // Abfrage gescheitert: kein Nachweis, also rot
+  await assert.rejects(check(none, { os: 'Darwin 25.1.0', error: 'execution error: kaputt (-2700)' }), /keine Treffer – macOS Darwin 25\.1\.0; .*Abfrage gescheitert: execution error/);
+  // Fehler vom Helper: rot, auch ohne NameType
+  await assert.rejects(check(answer({ error: 'NaturalLanguage-Fehler' }), { os: OS, de: [], en: [] }), /NaturalLanguage-Fehler/);
+});
+
 test('Integration macOS: Texterkennung, Namenserkennung, HEIC', { skip: skipNative('darwin') }, async (t) => {
   const root = tmpRoot(t);
   const tools = createTools({ platform: 'darwin', helperDir: SCRIPTS, tmpRoot: root });
@@ -426,10 +499,7 @@ test('Integration macOS: Texterkennung, Namenserkennung, HEIC', { skip: skipNati
   await t.test('ocr mit Fixture', async () => {
     assertOcr(await tools.ocr(fs.readFileSync(FIXTURE)));
   });
-  await t.test('ner', async () => {
-    const r = await tools.ner('Sehr geehrte Frau Petra Müller, Thomas Krüger von der Stadtwerke Köln GmbH hat angerufen.');
-    assert.ok(r.ents.length >= 1, 'keine Treffer');
-  });
+  await t.test('ner', (st) => nerIntegration(st, tools, macNlSchemes));
   await t.test('heicToJpeg mit per sips erzeugtem HEIC', async (st) => {
     const work = tmpRoot(st);
     const heic = path.join(work, 'probe.heic');

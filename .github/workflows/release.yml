@@ -24,7 +24,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
-      # Tests (node --test) samt Texterkennung, Namenserkennung und HEIC mit den echten Systemwerkzeugen
+      # Tests (node --test) samt Texterkennung, Namenserkennung und HEIC mit den echten Systemwerkzeugen; meldet macOS
+      # kein Namensmodell (NameType) für Deutsch, gilt die Namenserkennung als übersprungen (Diagnose im Test-Log)
       - name: Tests
         run: npm test
         env:
