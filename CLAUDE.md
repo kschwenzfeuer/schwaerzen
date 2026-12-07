@@ -23,7 +23,9 @@ npm run dist            # Mac: dist/Schwaerzen-<version>.dmg (nur auf macOS)
 npm run dist:win        # Windows-Installer (nur auf Windows)
 ```
 - Lokal `npm ci` ohne `--ignore-scripts`: `electron` lädt in seinem `postinstall` das Binary, das `npm start` braucht. Die CI installiert mit `npm ci --ignore-scripts`; electron-builder lädt Electron beim Bauen selbst.
-- Abhängigkeiten ändern: `package.json` anpassen, dann `npm install --package-lock-only --ignore-scripts` und `package-lock.json` mit einchecken – sonst scheitert `npm ci` im Build. `scripts/test-lockfile.js` prüft im Build, dass jedes Paket aus `https://registry.npmjs.org/` kommt, einen sha512-Hash hat und Install-Skripte nur bei bewerteten Paketen (`INSTALL_SCRIPTS_OK`) vorkommen.
+- Abhängigkeiten ändern: `package.json` anpassen, dann `npm install --package-lock-only --ignore-scripts --before=<heute minus 7 Tage, JJJJ-MM-TT>` und `package-lock.json` mit einchecken – sonst scheitert `npm ci` im Build.
+- Wartezeit 7 Tage: Ins Lockfile kommen nur Versionen, die mindestens 7 Tage veröffentlicht sind (`--before`). Eine frisch veröffentlichte Version, die kurz darauf als bösartig zurückgezogen wird, landet so nicht im Lockfile; `--ignore-scripts` schützt davor nicht, weil Build-Pakete beim Bauen laufen. Ganz neu erzeugen nur in einem leeren Verzeichnis mit `package.json` (ohne `node_modules` und altes Lockfile), danach prüfen, dass `electron` und `electron-builder` auf ihren Pins stehen.
+- `scripts/test-lockfile.js` prüft im Build, dass die Version im Lockfile der in `package.json` entspricht, jedes Paket aus `https://registry.npmjs.org/` kommt, einen sha512-Hash hat und Install-Skripte nur bei bewerteten Paketen vorkommen (`INSTALL_SCRIPTS_OK`, voller Lockfile-Schlüssel wie `node_modules/electron`).
 
 ## Veröffentlichen
 Version mit `npm version <x.y.z> --no-git-tag-version` erhöhen (ändert `package.json` und `package-lock.json`) und auf `main` pushen. GitHub Actions baut DMG und Windows-Setup und legt das Release `v<version>` an (siehe `.github/workflows/release.yml`).
