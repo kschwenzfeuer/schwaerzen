@@ -18,7 +18,7 @@
   },
   "build": {
     "appId": "de.schwaerzen.app",
-    "productName": "Schwärzen",
+    "productName": "Schwaerzen",
     "files": [
       "main.js",
       "native-tools.js",
@@ -39,12 +39,14 @@
     "icon": "build/icon.png",
     "electronLanguages": [
       "de",
-      "en"
+      "en",
+      "en-US"
     ],
     "mac": {
       "category": "public.app-category.productivity",
       "identity": null,
       "extendInfo": {
+        "CFBundleDisplayName": "Schwärzen",
         "CFBundleDevelopmentRegion": "de",
         "CFBundleLocalizations": [
           "de"
@@ -60,12 +62,14 @@
           ]
         }
       ],
-      "artifactName": "Schwaerzen-Setup-${version}.exe"
+      "artifactName": "Schwaerzen-Setup-${version}.exe",
+      "executableName": "Schwärzen"
     },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
       "shortcutName": "Schwärzen",
+      "uninstallDisplayName": "Schwärzen ${version}",
       "createDesktopShortcut": true
     }
   }

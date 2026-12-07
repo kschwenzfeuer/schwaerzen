@@ -130,6 +130,22 @@ test('package.json: Helper unter helpers/, native-tools.js im Paket, npm test oh
   ]);
 });
 
+// Ein Umlaut in CFBundleName oder im Namen der Programmdatei bzw. der Helper-Apps lässt die gepackte Mac-App direkt
+// nach dem Start abstürzen (SIGTRAP); beides leitet electron-builder aus build.productName ab. Angezeigt wird
+// "Schwärzen" über CFBundleDisplayName, unter Windows über executableName, shortcutName und uninstallDisplayName.
+test('package.json: Mac-Bundle-Namen ohne Umlaut, angezeigt wird Schwärzen', () => {
+  const { build } = require(path.join(ROOT, 'package.json'));
+  const ascii = /^[\x20-\x7e]+$/;
+  assert.match(build.productName, ascii, 'build.productName');
+  for (const key of ['executableName']) if (build.mac[key] !== undefined) assert.match(build.mac[key], ascii, `mac.${key}`);
+  const info = build.mac.extendInfo || {};
+  if (info.CFBundleName !== undefined) assert.match(info.CFBundleName, ascii, 'CFBundleName');
+  assert.equal(info.CFBundleDisplayName, 'Schwärzen');
+  assert.equal(build.win.executableName, 'Schwärzen');
+  assert.equal(build.nsis.shortcutName, 'Schwärzen');
+  assert.equal(build.nsis.uninstallDisplayName, 'Schwärzen ${version}');
+});
+
 test('Eingabeprüfung: Verstöße werden ohne Prozessstart und ohne Temp-Verzeichnis abgelehnt', async (t) => {
   const mac = setup(t, helperOk);
   const win = setup(t, helperOk, { platform: 'win32' });

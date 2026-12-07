@@ -2,9 +2,9 @@
 
 ## Mac
 1. **Schwaerzen-….dmg** herunterladen (unten bei „Assets“) und doppelklicken.
-2. **Schwärzen** in den Ordner **Programme** ziehen.
+2. **Schwaerzen** in den Ordner **Programme** ziehen.
 3. Beim **ersten Start** meldet macOS, dass Apple die App nicht prüfen konnte (die App ist nicht über ein kostenpflichtiges Apple-Entwicklerkonto signiert):
-   **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, nach unten scrollen, bei „Schwärzen“ auf **Trotzdem öffnen** klicken und bestätigen. Nur einmal nötig.
+   **Systemeinstellungen → Datenschutz & Sicherheit** öffnen, nach unten scrollen, bei der Meldung zu dieser App auf **Trotzdem öffnen** klicken und bestätigen. Nur einmal nötig.
 
 ## Windows
 1. **Schwaerzen-Setup-….exe** herunterladen und starten.
