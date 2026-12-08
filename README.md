@@ -16,6 +16,8 @@ npm run dist              # baut dist/Schwaerzen-<version>.dmg
 Version mit `npm version <x.y.z> --no-git-tag-version` erhöhen (ändert `package.json` und `package-lock.json`) und auf `main` pushen. GitHub setzt den Tag (z. B. `v1.1.1`) dann selbst.
 GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Release.
 
+Abhängigkeiten hält Dependabot aktuell (`.github/dependabot.yml`): einmal pro Woche ein PR für Electron und electron-builder (gemeinsam, auch Major-Versionen) bzw. für die GitHub Actions (ohne Major-Versionen), jeweils frühestens 7 Tage nach Erscheinen einer Version. Jeder dieser PRs wird gebaut und die gepackte App im Selbsttest geprüft – nur mit Leserechten, ohne Release. Ein Mensch prüft und merged ihn (bei npm-PRs vorher das Lockfile nach der 7-Tage-Regel nachziehen, siehe [CLAUDE.md](CLAUDE.md)); ein Release entsteht erst mit dem nächsten Versions-Bump.
+
 ## Aufbau
 - `app/index.html` – Oberfläche (HTML, CSS) mit Content-Security-Policy: Skripte nur aus den eigenen Dateien, kein Inline-Skript
 - `app/app.js` – die App (Erkennung, Export, Vorschau)

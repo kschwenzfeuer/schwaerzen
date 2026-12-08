@@ -1,0 +1,37 @@
+# Dependabot: einmal pro Woche Versions-Updates für npm (electron, electron-builder) und die Actions in
+# .github/workflows/release.yml, jeweils erst 7 Tage nach Erscheinen. Jeder PR läuft durch den Build (Tests, Bau,
+# Selbsttest der gepackten App, nur Leserechte, kein Release); ein Mensch prüft und merged ihn, ein Release entsteht erst
+# mit dem Versions-Bump. Ablauf und 7-Tage-Regel für das Lockfile: CLAUDE.md, „Veröffentlichen“.
+# Geprüft von scripts/test-release-workflow.js.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Gilt nur für die aktualisierte Abhängigkeit selbst, nicht für Security-Updates und nicht für die übrigen Pakete,
+    # die Dependabot dabei ins Lockfile schreibt (die prüft der Mensch vor dem Merge, siehe CLAUDE.md).
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    # Exakte Pins bleiben exakt (45.5.0 → 45.6.0), wie scripts/test-lockfile.js es verlangt.
+    versioning-strategy: "increase"
+    # Kein ignore für electron und electron-builder: auch Major-Versionen kommen als PR (Merge nur durch einen Menschen).
+    groups:
+      electron-toolchain:
+        patterns:
+          - "electron"
+          - "electron-builder"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    # Action-Majors sind nicht freigegeben (bewusste Entscheidung, auch trotz der Warnung zu Node 20 bei v4).
+    # Zum Freigeben diesen Eintrag entfernen und die Prüfung majorIgnored in scripts/test-release-workflow.js anpassen.
+    ignore:
+      - dependency-name: "actions/*"
+        update-types:
+          - "version-update:semver-major"

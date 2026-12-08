@@ -1,4 +1,7 @@
 name: Apps bauen
+# PRs aus diesem Repo (auch die von Dependabot, Branches dependabot/…) bauen und testen die App mit Leserechten; der Job
+# release läuft nie für einen PR. Actions per voller Commit-SHA mit der vollen Version als Kommentar (# vX.Y.Z): nur
+# so aktualisiert Dependabot (.github/dependabot.yml) SHA und Kommentar gemeinsam, ein # v4 bliebe stehen.
 on:
   push:
     branches: [main]
@@ -14,7 +17,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Keine Git-Zugangsdaten im Checkout
@@ -22,7 +25,7 @@ jobs:
         run: |
           ! git config --get-regexp '^http\..*\.extraheader'
       # Node 24: Electron 45 verlangt Node ≥ 22.12 (npm test läuft lokal auch mit 22.12)
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       # Tests (node --test) samt Texterkennung, Namenserkennung und HEIC mit den echten Systemwerkzeugen; meldet macOS
@@ -64,7 +67,7 @@ jobs:
             echo "::error::Selbsttest der gepackten App gescheitert (Exit-Code $rc)"
             exit 1
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mac
           path: dist/*.dmg
@@ -74,7 +77,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Keine Git-Zugangsdaten im Checkout
@@ -82,7 +85,7 @@ jobs:
         run: |
           ! git config --get-regexp '^http\..*\.extraheader'
       # Node 24: Electron 45 verlangt Node ≥ 22.12 (npm test läuft lokal auch mit 22.12)
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       # Tests (node --test) samt Windows-Texterkennung; fehlt sie auf dem Runner, gilt der Test als übersprungen
@@ -116,7 +119,7 @@ jobs:
           $code = $p.ExitCode
           if (Test-Path -LiteralPath $result) { Get-Content -LiteralPath $result -Encoding utf8 } else { Write-Output '::error::Selbsttest ohne Ergebnisdatei'; $code = 1 }
           if ($code -ne 0) { Write-Output "::error::Selbsttest der gepackten App gescheitert (Exit-Code $code)"; exit 1 }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows
           path: dist/*.exe
@@ -136,7 +139,7 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # „Kein Release“ nur, wenn gh release view mit Exit-Code 1 genau „release not found“ meldet UND die vollständige
@@ -181,7 +184,7 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "exists=$exists" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.v.outputs.exists == 'false'
         with:
           path: out

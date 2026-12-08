@@ -6,7 +6,10 @@
 // Mac-Befehl aus INSTALLATION.md, actions/attest per SHA, erst Draft mit allen Assets, dann veröffentlichen. Dazu der
 // Selbsttest der gepackten App in den Build-Jobs (nach dem Bauen, vor dem Upload, mit Zeitlimit; Mac-Schritt mit einer
 // Attrappe der App ausgeführt; PowerShell-Skripte davor im Job windows legen kein schwaerzen-* im Temp-Ordner an) und
-// Node 24 in beiden Build-Jobs.
+// Node 24 in beiden Build-Jobs. Dazu Dependabot (.github/dependabot.yml): npm und github-actions wöchentlich mit
+// mindestens 7 Tagen cooldown und wenigen offenen PRs, Gruppe electron-toolchain ohne ignore, Action-Majors per ignore
+// ausgeschlossen; jede Action per SHA mit voller Version als Kommentar (# vX.Y.Z, nur so zieht Dependabot den Kommentar
+// mit); ein Dependabot-PR (Branch dieses Repos) löst die Build-Jobs mit Leserechten und ohne Secrets aus, release nicht.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -28,8 +31,10 @@ if (missing.length) {
 
 const ROOT = path.join(__dirname, '..');
 const WORKFLOW = path.join(ROOT, '.github', 'workflows', 'release.yml');
+const DEPENDABOT = path.join(ROOT, '.github', 'dependabot.yml');
 // Gepinnter Stand von actions/attest (`git ls-remote https://github.com/actions/attest refs/tags/v4.2.2`) und die
-// Eingaben laut action.yml an genau diesem Stand. Beim Aktualisieren des Pins beides neu prüfen.
+// Eingaben laut action.yml an genau diesem Stand. Beim Aktualisieren des Pins beides neu prüfen; ein Dependabot-PR für
+// actions/attest scheitert hier, bis das im PR-Branch geschehen ist (gewollt).
 const ATTEST = 'actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6';
 const ATTEST_VERSION = 'v4.2.2';
 const ATTEST_INPUTS = ['subject-path', 'subject-digest', 'subject-name', 'subject-checksums', 'subject-version',
@@ -41,8 +46,9 @@ const REPO = 'kschwenzfeuer/schwaerzen';
 
 const TAG = 'v' + require(path.join(ROOT, 'package.json')).version;
 const raw = fs.readFileSync(WORKFLOW, 'utf8');
-const wf = JSON.parse(execFileSync('ruby', ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.load_file(ARGV[0]))', WORKFLOW],
+const loadYaml = (file) => JSON.parse(execFileSync('ruby', ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.load_file(ARGV[0]))', file],
   { encoding: 'utf8' }));
+const wf = loadYaml(WORKFLOW);
 const errors = [];
 const check = (ok, msg) => { if (!ok) errors.push(msg); };
 const label = (s) => s.name || s.uses || s.id;
@@ -330,9 +336,152 @@ if (start >= 0) {
   check(macCmd && section.includes(macCmd), 'INSTALLATION.md: Mac-Befehl muss im Abschnitt „Download prüfen“ stehen');
 }
 
+// Dependabot (.github/dependabot.yml): je ein Eintrag für npm und github-actions, wöchentlich, Wartezeit wie beim
+// Lockfile (cooldown mindestens 7 Tage, ohne Ausnahmen per include/exclude), wenige offene PRs.
+const db = loadYaml(DEPENDABOT);
+const updates = Array.isArray(db.updates) ? db.updates : [];
+const ecosystem = (name) => updates.filter((u) => u['package-ecosystem'] === name);
+// Muster wie bei Dependabot (`*` = beliebig viele Zeichen).
+const matches = (pattern, name) => new RegExp('^' + String(pattern).split('*')
+  .map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(name);
+check(db.version === 2, 'dependabot.yml: `version: 2` fehlt');
+check(updates.length === 2 && ecosystem('npm').length === 1 && ecosystem('github-actions').length === 1,
+  `dependabot.yml: genau je ein Eintrag für npm und github-actions erwartet (${updates.map((u) => u['package-ecosystem']).join(', ')})`);
+for (const u of updates) {
+  const n = `dependabot.yml, ${u['package-ecosystem']}`;
+  check(u.directory === '/', `${n}: directory: "/" erwartet (${u.directory})`);
+  check(u.schedule && u.schedule.interval === 'weekly', `${n}: schedule.interval: weekly erwartet`);
+  const cooldown = u.cooldown || {};
+  check(cooldown['default-days'] === 7, `${n}: cooldown.default-days: 7 erwartet (${cooldown['default-days']})`);
+  for (const [k, v] of Object.entries(cooldown)) {
+    check(/-days$/.test(k) && Number.isInteger(v) && v >= 7, `${n}: cooldown.${k} – nur Wartezeiten ab 7 Tagen, keine Ausnahmen per include/exclude`);
+  }
+  const limit = u['open-pull-requests-limit'];
+  check(Number.isInteger(limit) && limit >= 1 && limit <= 3, `${n}: open-pull-requests-limit zwischen 1 und 3 erwartet (${limit})`);
+}
+// npm: electron und electron-builder in einer Gruppe, auch Majors (kein ignore); exakte Pins bleiben exakt (increase).
+const npmUpdate = ecosystem('npm')[0] || {};
+const TOOLCHAIN = ['electron', 'electron-builder'];
+const toolchain = (npmUpdate.groups || {})['electron-toolchain'] || {};
+check(JSON.stringify(toolchain.patterns) === JSON.stringify(TOOLCHAIN), `dependabot.yml, npm: Gruppe electron-toolchain mit patterns ${TOOLCHAIN.join(', ')} erwartet`);
+check(npmUpdate['versioning-strategy'] === 'increase', 'dependabot.yml, npm: versioning-strategy: increase erwartet (exakte Pins, scripts/test-lockfile.js)');
+for (const rule of npmUpdate.ignore || []) {
+  for (const dep of TOOLCHAIN) check(!matches(rule['dependency-name'], dep), `dependabot.yml, npm: kein ignore für ${dep} (Majors kommen als PR, ein Mensch merged)`);
+}
+// github-actions: Majors per ignore aus (nicht freigegeben); jede Action in release.yml fällt darunter.
+const actionsUpdate = ecosystem('github-actions')[0] || {};
+const majorIgnored = (actionsUpdate.ignore || [])
+  .filter((r) => !('versions' in r) && JSON.stringify(r['update-types']) === '["version-update:semver-major"]')
+  .map((r) => r['dependency-name']);
+check(majorIgnored.includes('actions/*'), 'dependabot.yml, github-actions: ignore für actions/* mit update-types [version-update:semver-major] fehlt');
+
+// Action-Pins: volle Commit-SHA und als Kommentar die volle Version (# vX.Y.Z). Dependabot ändert den Kommentar nur,
+// wenn er auf eine Version endet, deren Tag auf den alten SHA zeigt; ein Major-Tag wie v4 wandert mit und zeigt beim
+// Update schon auf den neuen SHA, `# v4` bliebe also stehen. Jede Action überall gleich gepinnt.
+const usesLines = raw.split('\n').filter((l) => /^\s*(-\s+)?uses:/.test(l));
+const usesParsed = Object.values(wf.jobs).flatMap((j) => (j.steps || []).map((s) => s.uses).filter(Boolean));
+check(usesLines.length === usesParsed.length, `release.yml: jede Action als \`uses: owner/repo@sha # vX.Y.Z\` in einer eigenen Zeile (${usesLines.length} Zeilen, ${usesParsed.length} Actions)`);
+const pins = {};
+for (const line of usesLines) {
+  const m = line.match(/^\s*(?:-\s+)?uses: ([\w.-]+\/[\w.-]+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/);
+  check(m, `release.yml: Action per voller Commit-SHA mit voller Version als Kommentar (# vX.Y.Z) erwartet: ${line.trim()}`);
+  if (!m) continue;
+  const [, action, sha, version] = m;
+  pins[action] = pins[action] || `${sha} # ${version}`;
+  check(pins[action] === `${sha} # ${version}`, `release.yml: ${action} überall mit demselben SHA und Kommentar (${pins[action]} / ${sha} # ${version})`);
+  check(majorIgnored.some((p) => matches(p, action)), `dependabot.yml, github-actions: ${action} fällt unter kein ignore für Majors`);
+}
+
+// Auslöser: Dependabot-PRs kommen aus Branches dieses Repos (dependabot/…) und laufen wie PRs aus Forks mit lesendem
+// GITHUB_TOKEN und ohne Actions-Secrets; `permissions` könnte das Token erweitern. Jeder PR muss bauen (pull_request
+// ohne Filter), die Build-Jobs samt Selbsttest laufen nur mit Leserechten und ohne Secrets, release nie bei einem PR.
+// Die if-Ausdrücke werden dazu ausgewertet: Strings in '…', Kontextwerte, ==, != (ohne Groß-/Kleinschreibung wie bei
+// GitHub), !, &&, ||, Klammern; alles andere (Funktionen, unbekannte Kontexte) ist ein Fehler, nicht geraten.
+function evalIf(expr, ctx) {
+  const src = String(expr).trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1');
+  const tokens = src.match(/'(?:[^']|'')*'|==|!=|&&|\|\||[!()]|[A-Za-z_][\w.-]*|\S/g) || [];
+  let i = 0;
+  const truthy = (v) => v !== false && v !== '' && v !== null && v !== 0;
+  const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const primary = () => {
+    const t = tokens[i++];
+    if (t === '(') {
+      const v = or();
+      if (tokens[i++] !== ')') throw new Error(`\`)\` fehlt in ${src}`);
+      return v;
+    }
+    if (t && t[0] === "'") return t.slice(1, -1).replace(/''/g, "'");
+    if (t === 'true' || t === 'false') return t === 'true';
+    if (t && Object.prototype.hasOwnProperty.call(ctx, t)) return ctx[t];
+    throw new Error(`nicht auswertbar: ${t} in ${src}`);
+  };
+  const unary = () => (tokens[i] === '!' ? (i++, !truthy(unary())) : primary());
+  const cmp = () => {
+    let v = unary();
+    while (tokens[i] === '==' || tokens[i] === '!=') {
+      const op = tokens[i++];
+      const r = unary();
+      v = op === '==' ? eq(v, r) : !eq(v, r);
+    }
+    return v;
+  };
+  const and = () => { let v = cmp(); while (tokens[i] === '&&') { i++; const r = cmp(); v = truthy(v) && truthy(r); } return v; };
+  const or = () => { let v = and(); while (tokens[i] === '||') { i++; const r = and(); v = truthy(v) || truthy(r); } return v; };
+  const v = or();
+  if (i !== tokens.length) throw new Error(`nicht auswertbar: ${tokens.slice(i).join(' ')} in ${src}`);
+  return truthy(v);
+}
+const runsFor = (job, ctx) => {
+  if (!('if' in job)) return true;
+  try {
+    return evalIf(job.if, ctx);
+  } catch (e) {
+    const msg = `if „${job.if}“: ${e.message}`;
+    if (!errors.includes(msg)) errors.push(msg);
+    return false;
+  }
+};
+const on = wf.on || wf.true || {}; // Ruby liest den Schlüssel `on` nach YAML 1.1 als true
+check('pull_request' in on && (on.pull_request === null || Object.keys(on.pull_request).length === 0),
+  'release.yml: `pull_request:` ohne Filter (branches, paths, types) erwartet – jeder PR baut, auch die von Dependabot');
+// Ohne pull_request-Ereignis sind die Felder von github.event.pull_request null und github.head_ref leer.
+const context = ({ event, ref, actor, headRepo = REPO, headRef = '' }) => {
+  const isPr = event === 'pull_request';
+  return {
+    'github.event_name': event, 'github.ref': ref, 'github.repository': REPO, 'github.actor': actor,
+    'github.triggering_actor': actor, 'github.head_ref': isPr ? headRef : '',
+    'github.event.pull_request.head.ref': isPr ? headRef : null,
+    'github.event.pull_request.head.repo.full_name': isPr ? headRepo : null,
+    'github.event.pull_request.user.login': isPr ? actor : null,
+  };
+};
+const dependabotPr = context({ event: 'pull_request', ref: 'refs/pull/7/merge', actor: 'dependabot[bot]',
+  headRef: 'dependabot/npm_and_yarn/electron-toolchain-0123456789' });
+const forkPr = context({ event: 'pull_request', ref: 'refs/pull/8/merge', actor: 'someone', headRepo: 'someone/schwaerzen', headRef: 'main' });
+const pushMain = context({ event: 'push', ref: 'refs/heads/main', actor: 'maintainer' });
+for (const job of ['mac', 'windows']) {
+  const j = wf.jobs[job] || {};
+  check(runsFor(j, dependabotPr), `Job ${job}: muss für einen Dependabot-PR (Branch dieses Repos) laufen`);
+  check(runsFor(j, pushMain), `Job ${job}: muss beim Push auf main laufen`);
+  for (const s of j.steps || []) {
+    if ('if' in s) check(runsFor(s, dependabotPr), `Job ${job}, Schritt „${label(s)}“: muss für einen Dependabot-PR laufen`);
+  }
+}
+for (const [name, job] of Object.entries(wf.jobs)) {
+  if (!runsFor(job, dependabotPr)) continue;
+  const perms = job.permissions || wf.permissions || {};
+  const values = typeof perms === 'string' ? [perms] : Object.values(perms);
+  check(values.every((v) => v === 'read' || v === 'none' || v === 'read-all'), `Job ${name}: läuft für Dependabot-PRs und darf nur lesen (${JSON.stringify(perms)})`);
+  check(!/\bsecrets\b/.test(JSON.stringify(job)), `Job ${name}: läuft für Dependabot-PRs (keine Actions-Secrets) und darf keine Secrets brauchen`);
+}
+check(wf.jobs.release && !runsFor(wf.jobs.release, dependabotPr), 'Job release: darf für einen Dependabot-PR nicht laufen');
+check(wf.jobs.release && !runsFor(wf.jobs.release, forkPr), 'Job release: darf für einen PR aus einem Fork nicht laufen');
+check(wf.jobs.release && runsFor(wf.jobs.release, pushMain), 'Job release: muss beim Push auf main laufen');
+
 fs.rmSync(tmp, { recursive: true, force: true });
 if (errors.length) {
-  console.error('release.yml nicht in Ordnung:\n  ' + errors.join('\n  '));
+  console.error('release.yml/dependabot.yml nicht in Ordnung:\n  ' + errors.join('\n  '));
   process.exit(1);
 }
-console.log(`release.yml OK (Job release mit ${steps.length} Schritten, Draft-Ablauf für ${TAG} simuliert)`);
+console.log(`release.yml OK (Job release mit ${steps.length} Schritten, Draft-Ablauf für ${TAG} simuliert), ` +
+  `dependabot.yml OK (${Object.keys(pins).length} Actions per SHA, Dependabot-PR baut ohne release)`);
