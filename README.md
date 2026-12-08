@@ -17,7 +17,8 @@ Version mit `npm version <x.y.z> --no-git-tag-version` erhöhen (ändert `packag
 GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Release.
 
 ## Aufbau
-- `app/index.html` – die komplette App (Oberfläche, Erkennung, Export)
+- `app/index.html` – Oberfläche (HTML, CSS) mit Content-Security-Policy: Skripte nur aus den eigenen Dateien, kein Inline-Skript
+- `app/app.js` – die App (Erkennung, Export, Vorschau)
 - `app/shim.js` – lokale Schnittstellen für Speichern, Menü und Systemwerkzeuge (`desktop.tools`)
 - `app/vendor/` – pdf.js 3.11.174 und jsPDF 2.5.1 (mitgeliefert, kein CDN)
 - `main.js`, `preload.js` – Electron-Fenster (Oberfläche in der Chromium-Sandbox, ohne Datei- und Prozesszugriff, ohne neue Fenster und Navigation), Speichern-Dialog, Menü, Netzwerksperre (nur die eigenen Dateien unter `app/`), keine Berechtigungen für Webinhalte, IPC nur von der App-Seite; `preload.js` reicht Texterkennung, Namenserkennung und HEIC per IPC an den Main-Prozess weiter

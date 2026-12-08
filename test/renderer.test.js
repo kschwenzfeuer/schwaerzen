@@ -1,7 +1,8 @@
 // Tests für den Renderer ohne Datei- und Prozesszugriff: `npm test` (node --test). preload.js und app/shim.js laufen in
-// einem vm-Kontext mit Attrappen für electron bzw. window.__native; app/index.html und main.js werden auf die
-// Umstellung geprüft (keine generische Brücke, Systemwerkzeuge über DK.tools, sandbox: true und app.enableSandbox()).
-// Ob die Sandbox im echten Electron greift, prüft der Selbsttest der gepackten App (selftest.js).
+// einem vm-Kontext mit Attrappen für electron bzw. window.__native; app/app.js und main.js werden auf die
+// Umstellung geprüft (keine generische Brücke, Systemwerkzeuge über DK.tools, sandbox: true und app.enableSandbox()),
+// app/index.html auf die CSP (Skripte nur aus Dateien, kein Inline-Skript). Ob Sandbox und CSP im echten Electron
+// greifen, prüft der Selbsttest der gepackten App (selftest.js, Prüfungen sandbox und inlinescript).
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -61,13 +62,60 @@ function checkPreloadSource(read) {
 
 function checkIndexAndShim(read) {
   const html = read('app/index.html');
+  const app = read('app/app.js');
   const shim = read('app/shim.js');
-  // Akzeptanzkriterium: grep -nE 'DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER' app/index.html app/shim.js ist leer
-  for (const src of [html, shim]) assert.doesNotMatch(src, /DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER/);
-  assert.doesNotMatch(html, /MAC\.(dir|helper)|\bb64\b/);
-  for (const call of ['DK.tools.ocr(await pngBytes(c))', 'DK.tools.ocr(png)', 'DK.tools.ner(p.chars)', 'DK.tools.heicToJpeg(']) assert.ok(html.includes(call), call);
-  assert.match(html, /const pngBytes=c=>new Promise\(.*toBlob\(.*'image\/png'\)\)/);
-  assert.match(html, /async function initMac\(\)\{\n {2}if\(MAC\)return;\n {2}if\(!DK\|\|!DK\.tools\)throw new Error\('Systemwerkzeuge nicht verfügbar'\);\n {2}MAC=\{\};\n\}/);
+  // Akzeptanzkriterium: grep -nE 'DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER' app/index.html app/app.js app/shim.js ist leer
+  for (const src of [html, app, shim]) assert.doesNotMatch(src, /DK\.(fs|childProcess)|DK\.os\.tmpdir|spawnP|macRun|HELPER/);
+  for (const src of [html, app]) assert.doesNotMatch(src, /MAC\.(dir|helper)|\bb64\b/);
+  for (const call of ['DK.tools.ocr(await pngBytes(c))', 'DK.tools.ocr(png)', 'DK.tools.ner(p.chars)', 'DK.tools.heicToJpeg(']) assert.ok(app.includes(call), call);
+  assert.match(app, /const pngBytes=c=>new Promise\(.*toBlob\(.*'image\/png'\)\)/);
+  assert.match(app, /async function initMac\(\)\{\n {2}if\(MAC\)return;\n {2}if\(!DK\|\|!DK\.tools\)throw new Error\('Systemwerkzeuge nicht verfügbar'\);\n {2}MAC=\{\};\n\}/);
+}
+
+// CSP aus app/index.html (Direktive → Quellen): Skripte nur aus Dateien unter app/ ('self'), kein 'unsafe-inline' außer
+// für Styles, kein Hash/Nonce; object-src, base-uri, form-action und frame-src 'none'.
+const CSP = {
+  'default-src': ["'self'"],
+  'script-src': ["'self'"],
+  'style-src': ["'self'", "'unsafe-inline'"],
+  'img-src': ["'self'", 'data:', 'blob:'],
+  'font-src': ["'self'", 'data:'],
+  'worker-src': ["'self'", 'blob:'],
+  'connect-src': ["'self'", 'data:', 'blob:'],
+  'object-src': ["'none'"],
+  'base-uri': ["'none'"],
+  'form-action': ["'none'"],
+  'frame-src': ["'none'"],
+};
+// die Skripte der Seite in dieser Reihenfolge: app.js nach shim.js (nutzt window.claude) und den vendor-Bibliotheken
+const PAGE_SCRIPTS = ['vendor/pdf.min.js', 'vendor/jspdf.umd.min.js', 'shim.js', 'app.js'];
+// Inline-Event-Handler in einem HTML-Tag (auch in einer Vorlage in app.js): <tag attr="…" … on…=
+const INLINE_HANDLER = /<[a-z][a-z0-9-]*(?:\s+[^\s<>=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"'=]+))?)*\s+on[a-z]+\s*=/i;
+
+function checkCsp(read) {
+  const html = read('app/index.html');
+  const metas = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]*)">/gi)];
+  assert.equal(metas.length, 1, 'genau eine CSP');
+  const [tag, content] = metas[0];
+  const directives = content.split(';').map((d) => d.trim().split(/\s+/));
+  const policy = Object.fromEntries(directives.map(([name, ...sources]) => [name, sources]));
+  assert.equal(Object.keys(policy).length, directives.length, 'jede Direktive nur einmal');
+  assert.deepEqual(policy, CSP);
+  // Akzeptanzkriterium: grep -n "unsafe-inline" app/index.html trifft nur style-src
+  assert.deepEqual(html.split('\n').filter((l) => l.includes('unsafe-inline')), [tag]);
+  assert.deepEqual(Object.keys(policy).filter((d) => policy[d].includes("'unsafe-inline'")), ['style-src']);
+  // Akzeptanzkriterium: kein <script> ohne src; die CSP steht vor dem ersten Skript
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+  assert.equal(scripts.length, html.match(/<script\b/gi).length, 'jedes <script> mit </script>');
+  assert.deepEqual(scripts.map((s) => [s[1], s[2]]), PAGE_SCRIPTS.map((src) => [` src="${src}"`, '']));
+  assert.ok(html.indexOf(tag) < html.indexOf('<script'), 'CSP vor dem ersten Skript');
+  // Was die CSP blockiert, nutzt die App nicht: Inline-Event-Handler, javascript:-URLs, on…-Attribute per setAttribute
+  for (const f of ['app/index.html', 'app/app.js', 'app/shim.js']) {
+    const src = read(f);
+    assert.doesNotMatch(src, INLINE_HANDLER, f);
+    assert.doesNotMatch(src, /javascript:/i, f);
+    assert.doesNotMatch(src, /setAttribute\(\s*['"`]on/i, f);
+  }
 }
 
 function checkMain(read) {
@@ -148,8 +196,20 @@ test('app/shim.js: kein fs, kein childProcess, kein os.tmpdir', async () => {
   assert.equal(await dk.os.platform(), 'darwin');
 });
 
-test('app/index.html und app/shim.js: keine generische Brücke mehr, Systemwerkzeuge über DK.tools', () => {
+test('app/index.html, app/app.js und app/shim.js: keine generische Brücke mehr, Systemwerkzeuge über DK.tools', () => {
   checkIndexAndShim(read);
+});
+
+test('app/index.html: CSP ohne unsafe-inline für Skripte, nur Skripte mit src (app.js nach shim.js), keine Inline-Handler', () => {
+  checkCsp(read);
+  // app.js liegt unter app/: im Paket (build.files app/**) und vom Netzwerkfilter erlaubt (test/main-guards.test.js)
+  assert.ok(require(path.join(ROOT, 'package.json')).build.files.includes('app/**'));
+  // der Regex für Inline-Event-Handler trifft Tags, aber keinen Vergleich mit < im Code
+  for (const tag of ['<img src=x onerror=alert(1)>', '<button class="b" type=button onclick="go()">', "<a href='#' onmouseover = 'x'>",
+    '<div ${attrs} onload=x>', '<svg\nonload=alert(1)>']) assert.match(tag, INLINE_HANDLER, tag);
+  for (const code of ['if(i<n) online=1', 'a<b&&x.onload=f', 'const t=`<b>${n}</b>`;img.onerror=e=>{}', '<span class="on">on=']) {
+    assert.doesNotMatch(code, INLINE_HANDLER, code);
+  }
 });
 
 test('main.js: Renderer in der Sandbox (sandbox: true, app.enableSandbox() vor whenReady)', () => {
@@ -158,11 +218,12 @@ test('main.js: Renderer in der Sandbox (sandbox: true, app.enableSandbox() vor w
 
 test('Quelltextprüfungen bestehen auch mit CRLF (Checkout auf dem Windows-Runner)', () => {
   const asCrlf = (f) => fromDisk(f).replace(/\r?\n/g, '\r\n');
-  assert.ok(asCrlf('app/index.html').includes('async function initMac(){\r\n'));
+  assert.ok(asCrlf('app/app.js').includes('async function initMac(){\r\n'));
   // ohne Normalisierung scheitert die Prüfung über mehrere Zeilen: so fällt ein Regex auf rohem CRLF-Text lokal auf
   assert.throws(() => checkIndexAndShim(asCrlf), /initMac/);
   const readCrlf = reader(asCrlf);
   checkPreloadSource(readCrlf);
   checkIndexAndShim(readCrlf);
+  checkCsp(readCrlf);
   checkMain(readCrlf);
 });

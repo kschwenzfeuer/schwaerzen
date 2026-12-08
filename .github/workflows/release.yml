@@ -43,7 +43,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       # Selbsttest der gepackten App (selftest.js, --selftest=<datei>): Brücke, Sandbox, Texterkennung, Namenserkennung
       # und HEIC mit den Helpern aus dem Paket, pdf.js, Netzwerksperre, Berechtigungen, window.open, fremde Datei als Bild,
-      # Navigation, Temp-Ordner. Ergebnisdatei ins Log; bei einem
+      # Navigation, eingeschleustes Inline-Skript (CSP), Temp-Ordner. Ergebnisdatei ins Log; bei einem
       # fail (Exit-Code 1) oder ohne Ergebnis kein Upload. Zeitlimit: selftest.js beendet sich nach 300 s selbst, der
       # Schritt nach 8 Minuten. Namenserkennung ohne Treffer ist nur ohne deutsches Namensmodell skip (Diagnose im Ergebnis).
       - name: Selbsttest der gepackten App

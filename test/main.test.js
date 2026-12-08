@@ -146,7 +146,7 @@ test('main.js: Netzwerksperre mit ausdrücklichem <all_urls>, nur file: unterhal
       pathToFileURL(path.join(ROOT, 'scripts', 'ocr-mac.js')).href, `${app('vendor')}/../../package.json`]) {
       assert.equal(decide(listener, url), '{"cancel":true}', url);
     }
-    for (const url of [app('index.html'), app('shim.js'), app('vendor/pdf.min.js'), app('vendor/pdf.worker.min.js'),
+    for (const url of [app('index.html'), app('shim.js'), app('app.js'), app('vendor/pdf.min.js'), app('vendor/pdf.worker.min.js'),
       `${app('index.html')}?x=1#top`, 'data:image/png;base64,AA==', 'blob:file:///0b4e1a3c-1111-2222-3333-444455556666']) {
       assert.equal(decide(listener, url), '{"cancel":false}', url);
     }

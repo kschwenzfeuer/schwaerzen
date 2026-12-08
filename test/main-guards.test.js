@@ -1,6 +1,6 @@
 // Tests für main-guards.js (Prüfungen für main.js ohne Electron): `npm test` (node --test). Netzwerkfilter
 // (isAllowedRequest) mit Pfaden wie im Paket unter macOS und Windows und im Projektordner, Menü aus dem Renderer
-// (sanitizeMenu, dazu das echte Menü aus app/index.html über app/shim.js) und Dateiname beim Speichern (sanitizeName).
+// (sanitizeMenu, dazu das echte Menü aus app/app.js über app/shim.js) und Dateiname beim Speichern (sanitizeName).
 // Dass main.js sie nutzt, prüft test/main.test.js; ob der Filter im echten Electron greift, der Selbsttest der gepackten
 // App (selftest.js, Prüfungen network, localfile, pdfjs).
 'use strict';
@@ -23,7 +23,7 @@ const MAC_ODD = '/Users/Petra Müller/Programme/Schwärzen 100% sicher/a^b|c #1/
 const WIN_APP = 'C:\\Users\\Petra Müller\\AppData\\Local\\Programs\\Schwärzen\\resources\\app.asar\\app';
 // wie im Build: win-unpacked in einem Ordner mit Umlaut und Leerzeichen (release.yml)
 const WIN_CI = 'D:\\a\\_temp\\Schwärzen Selbsttest\\resources\\app.asar\\app';
-const PAGE_FILES = ['index.html', 'shim.js', 'vendor/pdf.min.js', 'vendor/jspdf.umd.min.js', 'vendor/pdf.worker.min.js'];
+const PAGE_FILES = ['index.html', 'shim.js', 'app.js', 'vendor/pdf.min.js', 'vendor/jspdf.umd.min.js', 'vendor/pdf.worker.min.js'];
 
 test('isAllowedRequest: eigene Seite und vendor/ (pdf.js-Worker) im Paket unter macOS, auch mit Sonderzeichen im Pfad', () => {
   for (const dir of [MAC_APP, MAC_ODD]) {
@@ -138,14 +138,14 @@ test('fileUrlPath und isInside', () => {
 });
 
 // ---------- sanitizeMenu ----------
-// Das Menü aus app/index.html (function menu, übergeben an dk.Menu.setApplicationMenu) durch app/shim.js, wie es per
+// Das Menü aus app/app.js (function menu, übergeben an dk.Menu.setApplicationMenu) durch app/shim.js, wie es per
 // IPC (structuredClone) beim Main-Prozess ankommt.
 function appMenuOverIpc(times = 1) {
-  const html = read('app/index.html');
-  const call = html.match(/dk\.Menu\.setApplicationMenu\((\w+)\(\)\)/);
-  assert.ok(call, 'dk.Menu.setApplicationMenu(menu()) in app/index.html');
-  const src = html.match(new RegExp(`\\nfunction ${call[1]}\\(\\)\\{return\\[\\n[\\s\\S]*?\\n\\]\\}\\n`));
-  assert.ok(src, `function ${call[1]}() in app/index.html`);
+  const app = read('app/app.js');
+  const call = app.match(/dk\.Menu\.setApplicationMenu\((\w+)\(\)\)/);
+  assert.ok(call, 'dk.Menu.setApplicationMenu(menu()) in app/app.js');
+  const src = app.match(new RegExp(`\\nfunction ${call[1]}\\(\\)\\{return\\[\\n[\\s\\S]*?\\n\\]\\}\\n`));
+  assert.ok(src, `function ${call[1]}() in app/app.js`);
   const acts = [];
   const menu = vm.runInNewContext(`(${src[0].trim()})`, { act: (a) => acts.push(a) });
   const sent = [];
@@ -158,7 +158,7 @@ function appMenuOverIpc(times = 1) {
 }
 const flat = (items) => items.flatMap((i) => [i, ...(i.submenu ? flat(i.submenu) : [])]);
 
-test('sanitizeMenu: das Menü aus app/index.html passiert unverändert (auch CmdOrCtrl+Plus, CmdOrCtrl+-, Alt+CmdOrCtrl+S)', async () => {
+test('sanitizeMenu: das Menü aus app/app.js passiert unverändert (auch CmdOrCtrl+Plus, CmdOrCtrl+-, Alt+CmdOrCtrl+S)', async () => {
   const sent = await appMenuOverIpc(3);
   assert.equal(sent.length, 3);
   for (const tpl of sent) {

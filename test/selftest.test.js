@@ -1,8 +1,9 @@
 // Tests für selftest.js (Selbsttest der gepackten App): `npm test` (node --test). Der Schalter --selftest=<datei>, das
 // eingebettete PDF und Testbild, die Auswertung jeder Prüfung (ok, fail, skip), der Code für die App-Seite (vm-Kontext
-// mit Attrappen für claude.use, Canvas, pdf.js, navigator.permissions, window.open, Image und location) und der Ablauf
-// mit Attrappen für app, BrowserWindow und das App-Fenster: Ergebnisdatei, Exit-Code, Zeitüberschreitungen. Ob die Prüfungen in echtem Electron greifen,
-// zeigt der Lauf an der gepackten App (release.yml; lokal: CLAUDE.md, Abschnitt Entwickeln).
+// mit Attrappen für claude.use, Canvas, pdf.js, navigator.permissions, window.open, Image, location und das DOM mit CSP)
+// und der Ablauf mit Attrappen für app, BrowserWindow und das App-Fenster: Ergebnisdatei, Exit-Code,
+// Zeitüberschreitungen. Ob die Prüfungen in echtem Electron greifen, zeigt der Lauf an der gepackten App (release.yml;
+// lokal: CLAUDE.md, Abschnitt Entwickeln).
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,6 +24,11 @@ const BLOCKED = Object.assign(new Error("ERR_BLOCKED_BY_CLIENT (-20) loading 'ht
 const NOT_RESOLVED = Object.assign(new Error('ERR_NAME_NOT_RESOLVED (-105)'), { code: 'ERR_NAME_NOT_RESOLVED', errno: -105 });
 const APP_URL = 'file:///Applications/Schwaerzen.app/Contents/Resources/app.asar/app/index.html';
 const DENIED = { geolocation: 'denied', notifications: 'denied' };
+const PAGE_SCRIPTS = ['vendor/pdf.min.js', 'vendor/jspdf.umd.min.js', 'shim.js', 'app.js'];
+const V_ELEM = { directive: 'script-src-elem', blocked: 'inline', disposition: 'enforce' };
+const V_ATTR = { directive: 'script-src-attr', blocked: 'inline', disposition: 'enforce' };
+// Antwort von pageInlineScript, wenn die CSP greift
+const INLINE_OK = { script: 'blocked', attr: 'blocked', violations: [V_ELEM, V_ATTR], scripts: PAGE_SCRIPTS, ver: 'App-Version 12' };
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'selftest-test-'));
@@ -185,6 +191,40 @@ test('Auswertung: Berechtigungen, window.open, fremde Datei als Bild, Navigation
     const r = st.evalNavigation({ ...nav, after });
     assert.equal(r.status, 'fail');
     assert.match(r.detail, /^App-Seite ersetzt \(vorher /);
+  }
+});
+
+test('Auswertung: eingeschleustes Inline-Skript – nicht ausgeführt, CSP-Meldung für beide, Gegenprobe app.js', () => {
+  assert.deepEqual(Object.keys(st.INLINE_DIRECTIVES), ['script-src-elem', 'script-src-attr']);
+  assert.deepEqual(st.evalInlineScript(INLINE_OK), { status: 'ok', detail: 'Inline-<script> und onerror-Attribut nicht ausgeführt, '
+    + 'CSP meldet script-src-elem und script-src-attr; Skripte der Seite: vendor/pdf.min.js, vendor/jspdf.umd.min.js, shim.js, app.js; '
+    + 'app.js gelaufen (#ver "App-Version 12")' });
+  // Reihenfolge egal, weitere Meldungen stören nicht
+  const other = { directive: 'img-src', blocked: 'file:///tmp/x.png', disposition: 'enforce' };
+  assert.equal(st.evalInlineScript({ ...INLINE_OK, violations: [other, V_ATTR, V_ELEM] }).status, 'ok');
+  for (const [bad, re] of [
+    [{ ...INLINE_OK, script: 'ran' }, /^Inline-<script> wurde ausgeführt$/],
+    [{ ...INLINE_OK, script: undefined }, /^Inline-<script>: undefined$/],
+    [{ ...INLINE_OK, attr: 'ran' }, /^onerror-Attribut wurde ausgeführt$/],
+    [{ ...INLINE_OK, attr: 'no-error-event' }, /^kein error-Ereignis am Testbild, onerror-Attribut nicht geprüft \(no-error-event\)$/],
+    // nicht gelaufen, aber ohne CSP-Meldung: nicht belegt, dass die CSP es verhindert hat
+    [{ ...INLINE_OK, violations: [] }, /^keine CSP-Meldung script-src-elem für das Inline-<script> \(gemeldet: \[\]\); keine CSP-Meldung script-src-attr für das onerror-Attribut/],
+    [{ ...INLINE_OK, violations: [V_ELEM] }, /^keine CSP-Meldung script-src-attr für das onerror-Attribut \(gemeldet: \[\{"directive":"script-src-elem"/],
+    [{ ...INLINE_OK, violations: [{ ...V_ELEM, blocked: 'file:///x/app/a.js' }, V_ATTR] }, /^keine CSP-Meldung script-src-elem/],
+    [{ ...INLINE_OK, violations: [{ ...V_ELEM, directive: 'script-src' }, V_ATTR] }, /^keine CSP-Meldung script-src-elem/],
+    [{ ...INLINE_OK, violations: null }, /keine CSP-Meldung script-src-elem.*keine CSP-Meldung script-src-attr/],
+    // Gegenprobe: ein Skript ohne src (z. B. die Probe nicht entfernt), app.js fehlt oder ist nicht gelaufen
+    [{ ...INLINE_OK, scripts: [...PAGE_SCRIPTS, null] }, /^Skript ohne src auf der Seite \(\[.*"app\.js",null\]\)$/],
+    [{ ...INLINE_OK, scripts: [] }, /^Skript ohne src auf der Seite \(\[\]\); app\.js nicht gelaufen/],
+    [{ ...INLINE_OK, scripts: PAGE_SCRIPTS.slice(0, 3) }, /^app\.js nicht gelaufen \(Skripte \[.*"shim\.js"\], #ver "App-Version 12"\)$/],
+    [{ ...INLINE_OK, ver: '' }, /^app\.js nicht gelaufen \(Skripte .*, #ver ""\)$/],
+    [{ ...INLINE_OK, ver: null }, /^app\.js nicht gelaufen/],
+    [{ error: "Cannot read properties of undefined (reading 'appendChild')" }, /^Cannot read properties/],
+    [null, /^keine Antwort$/],
+  ]) {
+    const r = st.evalInlineScript(bad);
+    assert.equal(r.status, 'fail', JSON.stringify(bad));
+    assert.match(r.detail, re, JSON.stringify(bad));
   }
 });
 
@@ -363,6 +403,114 @@ test('pageDocument und pageNavigate: URL und timeOrigin des Dokuments, Navigatio
   assert.equal(location.href, 'file:///tmp/x.png');
 });
 
+// DOM-Attrappe für pageInlineScript, wie Chromium: Ein eingefügtes Inline-<script> läuft beim Einfügen, ein Bild aus
+// innerHTML (auch in einem nicht eingefügten div) löst danach error aus – erst das onerror-Attribut, dann die Listener.
+// Mit `csp` läuft keins von beiden und die Verletzung kommt danach als securitypolicyviolation; ohne läuft der
+// eingeschleuste Code wirklich (vm), so zeigt der Test, dass die Probe eine Ausführung bemerkt. Ereignisse per Mikrotask,
+// Timer als Attrappe (feuert nur auf Aufruf): kein Test hängt an einer Wartezeit.
+function inlineDom({ csp = true, errorEvent = true, head = true } = {}) {
+  const listeners = new Set();
+  const inHead = [];
+  const timers = [];
+  const cleared = [];
+  const window = {};
+  // Kontext der Seite; document kommt unten dazu
+  const ctx = vm.createContext({ window, setTimeout: (f, ms) => timers.push({ f, ms }), clearTimeout: (id) => cleared.push(id) });
+  const report = (directive) => queueMicrotask(() => {
+    for (const l of [...listeners]) l({ effectiveDirective: directive, blockedURI: 'inline', disposition: 'enforce', sample: '' });
+  });
+  const script = (src) => ({ getAttribute: (n) => (n === 'src' ? src : null) });
+  const document = {
+    head: head ? {
+      appendChild(el) {
+        inHead.push(el);
+        if (csp) report('script-src-elem');
+        else vm.runInContext(el.textContent, ctx);
+        return el;
+      },
+    } : undefined,
+    get scripts() { return [...PAGE_SCRIPTS.map(script), ...inHead]; },
+    getElementById: (id) => (id === 'ver' ? { textContent: 'App-Version 12' } : null),
+    addEventListener(type, l) { assert.equal(type, 'securitypolicyviolation'); listeners.add(l); },
+    removeEventListener(type, l) { assert.equal(type, 'securitypolicyviolation'); listeners.delete(l); },
+    createElement(tag) {
+      if (tag === 'script') {
+        const el = { textContent: '', getAttribute: () => null, remove() { inHead.splice(inHead.indexOf(el), 1); } };
+        return el;
+      }
+      assert.equal(tag, 'div');
+      const div = {};
+      Object.defineProperty(div, 'innerHTML', {
+        set(html) {
+          const m = html.match(/^<img src="(data:[^"]*)" onerror="([^"]*)">$/);
+          assert.ok(m, html);
+          const img = { src: m[1], onerror: m[2], listeners: [], addEventListener(type, l) { assert.equal(type, 'error'); img.listeners.push(l); } };
+          div.firstChild = img;
+          if (errorEvent) {
+            queueMicrotask(() => {
+              if (csp) report('script-src-attr');
+              else vm.runInContext(img.onerror, ctx);
+              img.listeners.forEach((l) => l({ type: 'error' }));
+            });
+          }
+        },
+      });
+      return div;
+    },
+  };
+  ctx.document = document;
+  const run = (wait) => vm.runInContext(st.inPage(st.pageInlineScript, Object.keys(st.INLINE_DIRECTIVES), wait), ctx);
+  return { run, window, listeners, inHead, timers, cleared };
+}
+const flush = () => new Promise((r) => setImmediate(r));
+
+test('pageInlineScript: mit CSP nichts ausgeführt, beide Meldungen, ohne Warten fertig; Probe, Markierung und Listener entfernt', async () => {
+  const d = inlineDom();
+  const r = plain(await d.run(60000));
+  assert.deepEqual(r, { ...INLINE_OK, violations: [{ ...V_ELEM }, { ...V_ATTR }] });
+  assert.equal(st.evalInlineScript(r).status, 'ok');
+  // fertig, sobald beide Meldungen und das error-Ereignis da sind: Timer gestellt, nicht gefeuert, wieder gelöscht
+  assert.deepEqual(d.timers.map((x) => x.ms), [60000]);
+  assert.deepEqual(d.cleared, [1]);
+  assert.deepEqual(d.inHead, [], 'Inline-<script> wieder entfernt');
+  assert.equal(d.listeners.size, 0);
+  assert.ok(!('__selbsttestInline' in d.window));
+  // die Oberfläche bleibt unverändert: nur das Probe-Skript kurz im head, das Bild nie im Dokument
+  assert.doesNotMatch(st.pageInlineScript.toString(), /body|appendChild\((?!s\))|insertAdjacent|\.append\(/);
+});
+
+test('pageInlineScript: ohne CSP bemerkt die Probe die Ausführung (Code läuft wirklich), Ende nach der Wartezeit', async () => {
+  const d = inlineDom({ csp: false });
+  const pending = d.run(20);
+  await flush();
+  assert.equal(d.timers.length, 1);
+  d.timers[0].f();
+  const r = plain(await pending);
+  assert.deepEqual(r, { script: 'ran', attr: 'ran', violations: [], scripts: PAGE_SCRIPTS, ver: 'App-Version 12' });
+  assert.equal(st.evalInlineScript(r).status, 'fail');
+  assert.deepEqual(d.inHead, []);
+  assert.equal(d.listeners.size, 0);
+  assert.ok(!('__selbsttestInline' in d.window));
+});
+
+test('pageInlineScript: ohne error-Ereignis nicht geprüft, Fehler im Seitencode als { error }', async () => {
+  let d = inlineDom({ errorEvent: false });
+  const pending = d.run(20);
+  await flush();
+  d.timers[0].f();
+  const r = plain(await pending);
+  assert.deepEqual(r, { ...INLINE_OK, attr: 'no-error-event', violations: [{ ...V_ELEM }] });
+  assert.match(st.evalInlineScript(r).detail, /kein error-Ereignis am Testbild/);
+
+  d = inlineDom({ head: false });
+  const e = plain(await d.run(20));
+  assert.match(e.error, /appendChild/);
+  assert.equal(st.evalInlineScript(e).status, 'fail');
+  assert.deepEqual(d.cleared, [1]);
+  assert.equal(d.listeners.size, 0);
+  assert.ok(!('__selbsttestInline' in d.window));
+});
+
 // ---------- Ablauf mit Attrappen ----------
 // Die Seite antwortet je nach Prüfung (Funktionsname im Code für executeJavaScript); jeder Code muss sich kompilieren
 // lassen, pageBridge läuft wirklich (vm) gegen eine Attrappe von window.__native.
@@ -399,6 +547,7 @@ function harness(t, { platform = 'darwin', page = {}, metrics, sandboxed = true,
     pageImages: ['error', 'load'],
     pageDocument: DOC,
     pageNavigate: async (url) => { if (navigates) navigate(url); return true; },
+    pageInlineScript: INLINE_OK,
     ...page,
   };
   wc.getOSProcessId = () => 4242;
@@ -433,7 +582,7 @@ function harness(t, { platform = 'darwin', page = {}, metrics, sandboxed = true,
   };
   const tools = { disposed: 0, dispose() { this.disposed++; } };
   const run = st.runSelftest({ app, BrowserWindow, win, tools, file, platform, tmpRoot, querySchemes: async () => nl,
-    imageWait: 20, navigationWait: 30, settle: 1, ...opts });
+    imageWait: 20, navigationWait: 30, cspWait: 40, settle: 1, ...opts });
   return { run, wc, app, tools, file, calls, gestures, navigations, probes, windows, BrowserWindow, tmpRoot };
 }
 const statuses = (report) => Object.fromEntries(report.checks.map((c) => [c.name, c.status]));
@@ -456,7 +605,7 @@ test('runSelftest: alle Prüfungen ok (macOS) – Ergebnisdatei, Exit-Code 0, We
   assert.match(report.checks.find((c) => c.name === 'ner').detail, /^1 Treffer – macOS Version 27\.2/);
   // Texterkennung mit den drei Zeilen, Namenserkennung mit dem Testsatz, HEIC mit einem umbenannten JPEG, pdf.js mit dem PDF
   assert.deepEqual(h.calls.map((c) => (c[0] === 'pageTool' ? c[1] : c[0])), ['pageBridge', 'ocr', 'ner', 'heic', 'pagePdf',
-    'pagePermissions', 'pagePopup', 'pageImages', 'pageDocument', 'pageNavigate', 'pageDocument']);
+    'pagePermissions', 'pagePopup', 'pageImages', 'pageDocument', 'pageNavigate', 'pageDocument', 'pageInlineScript']);
   assert.deepEqual(h.calls[1][2], st.OCR_LINES);
   assert.equal(h.calls[2][2], st.NER_TEXT);
   assert.deepEqual(h.calls[3][2].slice(0, 3), [0xff, 0xd8, 0xff]);
@@ -483,6 +632,9 @@ test('runSelftest: alle Prüfungen ok (macOS) – Ergebnisdatei, Exit-Code 0, We
   assert.notEqual(target, images[0], 'je Prüfung ein eigenes Testbild');
   assert.deepEqual(h.navigations.map((e) => [e.url, e.defaultPrevented]), [[target, true]]);
   assert.match(report.checks.find((c) => c.name === 'navigation').detail, /will-navigate verhindert, App-Seite unverändert$/);
+  // Inline-Skript: die erwarteten Direktiven und die Wartezeit an die Seite
+  assert.deepEqual(h.calls[11].slice(1), [['script-src-elem', 'script-src-attr'], 40]);
+  assert.match(report.checks.find((c) => c.name === 'inlinescript').detail, /^Inline-<script> und onerror-Attribut nicht ausgeführt/);
   // Testbilder gelöscht, Listener entfernt, keine Fenster dazugekommen
   assert.deepEqual(fs.readdirSync(h.tmpRoot), []);
   assert.equal(h.wc.listenerCount('will-navigate'), 1, 'nur noch der Handler aus main.js');
@@ -496,10 +648,10 @@ test('runSelftest: Windows – Namenserkennung und HEIC skip, Texterkennung ohne
   const { code, report } = await h.run;
   assert.equal(code, 0);
   assert.deepEqual(statuses(report), { bridge: 'ok', sandbox: 'ok', ocr: 'skip', ner: 'skip', heic: 'skip', pdfjs: 'ok', network: 'ok',
-    permissions: 'ok', popup: 'ok', localfile: 'ok', navigation: 'ok', temp: 'ok' });
+    permissions: 'ok', popup: 'ok', localfile: 'ok', navigation: 'ok', inlinescript: 'ok', temp: 'ok' });
   assert.equal(report.checks.find((c) => c.name === 'ner').detail, 'nur unter macOS');
   assert.deepEqual(h.calls.map((c) => (c[0] === 'pageTool' ? c[1] : c[0])), ['pageBridge', 'ocr', 'pagePdf', 'pagePermissions', 'pagePopup',
-    'pageImages', 'pageDocument', 'pageNavigate', 'pageDocument']);
+    'pageImages', 'pageDocument', 'pageNavigate', 'pageDocument', 'pageInlineScript']);
 });
 
 test('runSelftest: Namenserkennung ohne Treffer – skip nur ohne deutsches NameType, Diagnose im Ergebnis', async (t) => {
@@ -547,6 +699,10 @@ test('runSelftest: ein fail ergibt Exit-Code 1, die übrigen Prüfungen laufen w
     // kein will-navigate-Handler in main.js: der Selbsttest verhindert selbst, meldet aber fail
     [{ guard: false }, 'navigation'],
     [{ navigates: false }, 'navigation'],
+    // CSP mit 'unsafe-inline': beide laufen, keine Meldung
+    [{ page: { pageInlineScript: { ...INLINE_OK, script: 'ran', attr: 'ran', violations: [] } } }, 'inlinescript'],
+    [{ page: { pageInlineScript: { ...INLINE_OK, violations: [V_ELEM] } } }, 'inlinescript'],
+    [{ page: { pageInlineScript: { ...INLINE_OK, scripts: [...PAGE_SCRIPTS, null] } } }, 'inlinescript'],
   ];
   for (const [opts, failing] of cases) {
     const h = harness(t, opts);

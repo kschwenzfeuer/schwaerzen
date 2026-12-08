@@ -110,13 +110,15 @@ test('native-tools.js lädt kein electron', () => {
 });
 
 // Die Helper gibt es nur noch als Dateien (scripts/, im Paket helpers/); der Renderer startet keine Programme mehr.
-test('app/index.html bettet keine Helper ein', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'app', 'index.html'), 'utf8');
-  assert.doesNotMatch(html, /HELPER|atob\(|osascript|powershell/i);
-  for (const file of ['ocr-mac.js', 'ocr-windows.ps1']) {
-    // keine base64-Kopie eines Helpers, auch nicht unter anderem Namen (Anfang der Datei als base64)
-    const text = fs.readFileSync(path.join(SCRIPTS, file), 'utf8').replace(/\r\n/g, '\n');
-    assert.ok(!html.includes(Buffer.from(text.slice(0, 120)).toString('base64').slice(0, 80)), `${file} ist eingebettet`);
+test('app/index.html und app/app.js betten keine Helper ein', () => {
+  for (const page of ['index.html', 'app.js']) {
+    const src = fs.readFileSync(path.join(ROOT, 'app', page), 'utf8');
+    assert.doesNotMatch(src, /HELPER|atob\(|osascript|powershell/i, page);
+    for (const file of ['ocr-mac.js', 'ocr-windows.ps1']) {
+      // keine base64-Kopie eines Helpers, auch nicht unter anderem Namen (Anfang der Datei als base64)
+      const text = fs.readFileSync(path.join(SCRIPTS, file), 'utf8').replace(/\r\n/g, '\n');
+      assert.ok(!src.includes(Buffer.from(text.slice(0, 120)).toString('base64').slice(0, 80)), `${file} ist in ${page} eingebettet`);
+    }
   }
 });
 

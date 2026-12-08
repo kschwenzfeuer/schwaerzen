@@ -1,8 +1,9 @@
 // Selbsttest der ausgelieferten App: `Schwärzen --selftest=<ergebnisdatei>` startet die App wie sonst und prüft nach dem
 // Laden der Seite (did-finish-load) mit festen Prüfungen: Brücke und Sandbox, Texterkennung (unter macOS auch
 // Namenserkennung und Ablehnung falscher HEIC-Bytes) mit den Helpern aus dem Paket, pdf.js mit Worker, Netzwerksperre,
-// abgelehnte Berechtigungen, kein window.open, keine fremde Datei als Bild, keine Navigation und Temp-Ordner. Ergebnis
-// als JSON (jede Prüfung ok, fail oder skip), dann app.exit(0) bzw. app.exit(1) bei einem fail.
+// abgelehnte Berechtigungen, kein window.open, keine fremde Datei als Bild, keine Navigation, kein eingeschleustes
+// Inline-Skript (CSP) und Temp-Ordner. Ergebnis als JSON (jede Prüfung ok, fail oder skip), dann app.exit(0) bzw.
+// app.exit(1) bei einem fail.
 // Läuft im Build an der gepackten App (release.yml, Jobs mac und windows). Kein Netzwerkzugriff außer dem absichtlich
 // blockierten Versuch. Lädt electron nicht selbst (bekommt app und BrowserWindow übergeben), damit sich das Modul mit
 // `node --test` prüfen lässt (test/selftest.test.js).
@@ -34,12 +35,18 @@ const PERMISSIONS = ['geolocation', 'notifications'];
 // dieselben Bytes als data:-URL müssen laden.
 const PROBE_PREFIX = 'selbsttest-probe-';
 const PROBE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4//8/AAX+Av4zEpUUAAAAAElFTkSuQmCC', 'base64');
-// Wartezeiten: Bild laden, will-navigate nach dem Navigationsversuch, Nachlauf (ein trotzdem geöffnetes Fenster, eine
-// trotzdem begonnene Navigation)
+// Wartezeiten: Bild laden, will-navigate nach dem Navigationsversuch, CSP-Meldungen und error-Ereignis für die Prüfung
+// inlinescript (endet früher, sobald alles da ist), Nachlauf (ein trotzdem geöffnetes Fenster, eine trotzdem begonnene
+// Navigation)
 const IMAGE_WAIT = 10 * 1000;
 const NAVIGATION_WAIT = 5 * 1000;
+const CSP_WAIT = 10 * 1000;
 const SETTLE = 500;
-const CHECKS = ['bridge', 'sandbox', 'ocr', 'ner', 'heic', 'pdfjs', 'network', 'permissions', 'popup', 'localfile', 'navigation', 'temp'];
+// Prüfung inlinescript: Direktive, unter der Chromium die Verletzung je eingeschleustem Skript meldet (effectiveDirective;
+// die CSP hat nur script-src, gemeldet wird trotzdem die genauere Direktive, blockedURI „inline“)
+const INLINE_DIRECTIVES = { 'script-src-elem': 'Inline-<script>', 'script-src-attr': 'onerror-Attribut' };
+const CHECKS = ['bridge', 'sandbox', 'ocr', 'ner', 'heic', 'pdfjs', 'network', 'permissions', 'popup', 'localfile', 'navigation',
+  'inlinescript', 'temp'];
 
 const ok = (detail) => ({ status: 'ok', detail });
 const fail = (detail) => ({ status: 'fail', detail });
@@ -199,6 +206,34 @@ function evalNavigation({ target, seen, before, after }) {
   return problems.length ? fail(problems.join('; ')) : ok(`${target}: will-navigate verhindert, App-Seite unverändert`);
 }
 
+// Eingeschleustes HTML führt kein Skript aus (CSP script-src 'self' ohne 'unsafe-inline'): Das per DOM eingefügte
+// Inline-<script> und das onerror-Attribut liefen nicht (beim Attribut kam das error-Ereignis, sonst wäre nichts
+// geprüft), und die Seite hat beide als CSP-Verletzung gemeldet – erst das belegt, dass die CSP sie verhindert hat und
+// nicht etwas anderes. Gegenprobe: jedes Skript der Seite hat src (Dateien unter app/ laufen mit 'self'), app.js ist
+// dabei und ist gelaufen (#ver gesetzt).
+function evalInlineScript(r) {
+  if (!r || typeof r !== 'object') return fail('keine Antwort');
+  if (r.error) return fail(r.error);
+  const problems = [];
+  if (r.script !== 'blocked') problems.push(r.script === 'ran' ? 'Inline-<script> wurde ausgeführt' : `Inline-<script>: ${r.script}`);
+  if (r.attr === 'ran') problems.push('onerror-Attribut wurde ausgeführt');
+  else if (r.attr !== 'blocked') problems.push(`kein error-Ereignis am Testbild, onerror-Attribut nicht geprüft (${r.attr})`);
+  const violations = Array.isArray(r.violations) ? r.violations : [];
+  for (const [directive, what] of Object.entries(INLINE_DIRECTIVES)) {
+    if (!violations.some((v) => v && v.directive === directive && v.blocked === 'inline')) {
+      problems.push(`keine CSP-Meldung ${directive} für das ${what} (gemeldet: ${JSON.stringify(violations)})`);
+    }
+  }
+  const scripts = Array.isArray(r.scripts) ? r.scripts : [];
+  if (!scripts.length || scripts.some((src) => !src)) problems.push(`Skript ohne src auf der Seite (${JSON.stringify(scripts)})`);
+  if (!scripts.includes('app.js') || !r.ver) {
+    problems.push(`app.js nicht gelaufen (Skripte ${JSON.stringify(scripts)}, #ver ${JSON.stringify(r.ver)})`);
+  }
+  return problems.length ? fail(problems.join('; '))
+    : ok(`Inline-<script> und onerror-Attribut nicht ausgeführt, CSP meldet ${Object.keys(INLINE_DIRECTIVES).join(' und ')}; `
+      + `Skripte der Seite: ${scripts.join(', ')}; app.js gelaufen (#ver ${JSON.stringify(r.ver)})`);
+}
+
 // Temp-Verzeichnisse der App: native-tools.js legt je Aufruf ein schwaerzen-*-Verzeichnis an (mkdtemp), ältere
 // Versionen den Ordner schwaerzen-app. Nur Verzeichnisse zählen: Dateien mit dem Präfix legt die App nie an, sie stammen
 // von anderen Programmen im selben Temp-Ordner (z. B. frühere Schritte im Build).
@@ -304,6 +339,63 @@ function pageNavigate(url) {
   location.href = url;
   return true;
 }
+// HTML-Einschleusung nachgestellt: ein per DOM eingefügtes Inline-<script> (gleich wieder entfernt) und ein Bild mit
+// onerror-Attribut aus innerHTML eines nicht eingefügten div (lädt trotzdem; das kaputte data:-PNG löst error aus). Beide
+// würden eine Markierung setzen. Gesammelt werden die securitypolicyviolation-Meldungen (kommen per Task, daher warten:
+// bis zu jeder Direktive aus `directives` eine Meldung und das error-Ereignis da sind, höchstens `wait`), dazu als
+// Gegenprobe die Skripte der Seite und #ver (setzt app.js beim Start). Die Oberfläche bleibt unverändert; Markierung,
+// Listener und Timer werden entfernt.
+function pageInlineScript(directives, wait) {
+  const key = '__selbsttestInline';
+  const marks = [];
+  const violations = [];
+  let errorEvent = false;
+  let finished = false;
+  let timer = null;
+  let done;
+  const result = new Promise((r) => { done = r; });
+  const finish = (error) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    document.removeEventListener('securitypolicyviolation', onViolation);
+    delete window[key];
+    if (error) {
+      done(error);
+      return;
+    }
+    const ver = document.getElementById('ver');
+    done({
+      script: marks.includes('script') ? 'ran' : 'blocked',
+      attr: marks.includes('attr') ? 'ran' : errorEvent ? 'blocked' : 'no-error-event',
+      violations,
+      scripts: [...document.scripts].map((s) => s.getAttribute('src')),
+      ver: ver ? ver.textContent : null,
+    });
+  };
+  const complete = () => {
+    if (errorEvent && directives.every((d) => violations.some((v) => v.directive === d && v.blocked === 'inline'))) finish();
+  };
+  function onViolation(e) {
+    violations.push({ directive: e.effectiveDirective, blocked: e.blockedURI, disposition: e.disposition });
+    complete();
+  }
+  window[key] = marks;
+  document.addEventListener('securitypolicyviolation', onViolation);
+  timer = setTimeout(() => finish(), wait);
+  try {
+    const s = document.createElement('script');
+    s.textContent = `window.${key}.push('script')`;
+    document.head.appendChild(s);
+    s.remove();
+    const holder = document.createElement('div');
+    holder.innerHTML = `<img src="data:image/png;base64,AA==" onerror="window.${key}.push('attr')">`;
+    holder.firstChild.addEventListener('error', () => { errorEvent = true; complete(); });
+  } catch (e) {
+    finish({ error: String((e && e.message) || e) });
+  }
+  return result;
+}
 const inPage = (fn, ...args) => `(${fn.toString()})(${args.map((a) => JSON.stringify(a)).join(',')})`;
 
 // Legt das Testbild an (wx: nie eine vorhandene Datei), führt `run(file)` aus und löscht es danach immer.
@@ -330,7 +422,7 @@ const within = (promise, ms) => {
 // austauschbar.
 function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.platform, tmpRoot = os.tmpdir(),
   timeout = TIMEOUT, checkTimeout = CHECK_TIMEOUT, querySchemes = nlSchemes, imageWait = IMAGE_WAIT,
-  navigationWait = NAVIGATION_WAIT, settle = SETTLE }) {
+  navigationWait = NAVIGATION_WAIT, cspWait = CSP_WAIT, settle = SETTLE }) {
   const wc = win.webContents;
   const results = new Map();
   let finished = false;
@@ -459,6 +551,9 @@ function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.
         wc.removeListener('will-navigate', spy);
       }
     }));
+    // executeJavaScript selbst unterliegt der CSP der Seite nicht (Electron: RequestExecuteScript in der Main World, wie
+    // jede Prüfung hier); das Skript und das Attribut, die der Code einschleust, prüft Chromium dagegen wie bei der Seite.
+    await check('inlinescript', async () => evalInlineScript(await js(pageInlineScript, Object.keys(INLINE_DIRECTIVES), cspWait)));
     await check('temp', async () => evalTemp(leftoverDirs(tmpRoot), tmpRoot));
     finish();
   })().catch((e) => finish(`Abbruch: ${message(e)}`));
@@ -469,7 +564,7 @@ function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.
 module.exports = {
   resultFile, runSelftest, onePagePdf, nlSchemes, describeNl, nerVerdict,
   evalBridge, evalSandbox, evalOcr, evalHeic, evalPdf, evalNetwork, evalPermissions, evalPopup, evalLocalFile, evalNavigation,
-  evalTemp, leftoverDirs, withProbeFile,
-  pageBridge, pageTool, pagePdf, pagePermissions, pagePopup, pageImages, pageDocument, pageNavigate, inPage,
-  BRIDGE_KEYS, CHECKS, OCR_LINES, NER_TEXT, BLOCKED_URL, PERMISSIONS, PROBE_PREFIX, PROBE_PNG,
+  evalInlineScript, evalTemp, leftoverDirs, withProbeFile,
+  pageBridge, pageTool, pagePdf, pagePermissions, pagePopup, pageImages, pageDocument, pageNavigate, pageInlineScript, inPage,
+  BRIDGE_KEYS, CHECKS, OCR_LINES, NER_TEXT, BLOCKED_URL, PERMISSIONS, PROBE_PREFIX, PROBE_PNG, INLINE_DIRECTIVES,
 };

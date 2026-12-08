@@ -35,8 +35,8 @@ function isInside(file, dir, platform = process.platform) {
 }
 
 // Darf eine Anfrage (onBeforeRequest) durch? file: nur ohne Host und mit einem Pfad unterhalb von `appDir` (app/ im
-// Paket bzw. im Projektordner: index.html, shim.js, vendor/ mit dem pdf.js-Worker); data: und blob: (von der Seite
-// erzeugt); devtools: nur ungepackt. Alles andere – http(s), ws(s), chrome-extension:, chrome:, fremde Dateien,
+// Paket bzw. im Projektordner: index.html, shim.js, app.js, vendor/ mit dem pdf.js-Worker); data: und blob: (von der
+// Seite erzeugt); devtools: nur ungepackt. Alles andere – http(s), ws(s), chrome-extension:, chrome:, fremde Dateien,
 // Netzlaufwerke – wird abgebrochen.
 function isAllowedRequest(url, appDir, isPackaged, platform = process.platform) {
   let protocol;
@@ -53,7 +53,7 @@ function isAllowedRequest(url, appDir, isPackaged, platform = process.platform) 
 }
 
 // ---------- Menü aus dem Renderer ----------
-// Erlaubt sind nur die Schlüssel, die app/shim.js aus dem Menü von app/index.html macht: label, accelerator, type,
+// Erlaubt sind nur die Schlüssel, die app/shim.js aus dem Menü von app/app.js macht: label, accelerator, type,
 // id (statt click, „m<Zahl>“), role und submenu. Rollen nur zum Bearbeiten von Text (keine Entwicklerwerkzeuge, kein
 // Neuladen, kein Beenden – die setzt main.js selbst), Typen nur normal und separator, höchstens zwei Ebenen.
 // Unbekannte Schlüssel fallen weg; ein Eintrag mit unzulässigem Wert (Rolle, Typ, id, zu langer Text, Untermenü zu
