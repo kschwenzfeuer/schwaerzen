@@ -274,7 +274,7 @@ function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.
       return finish(`App-Seite nicht geladen: ${message(e)}`);
     }
     await check('bridge', async () => evalBridge(await js(pageBridge), platform));
-    // getLastWebPreferences(): die Einstellungen des Fensters selbst, nicht eine Konstante aus main.js (in Electron 33
+    // getLastWebPreferences(): die Einstellungen des Fensters selbst, nicht eine Konstante aus main.js (in Electron 45
     // vorhanden und intern genutzt, aber nicht in electron.d.ts)
     await check('sandbox', async () => evalSandbox({ pid: wc.getOSProcessId(), metrics: app.getAppMetrics(),
       webPreferences: wc.getLastWebPreferences(), enableSandbox: app.commandLine.hasSwitch('enable-sandbox') }));

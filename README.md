@@ -5,10 +5,11 @@ App für Mac und Windows zum sicheren Schwärzen von PDFs und Bildern – komple
 **Installieren:** neueste Version (DMG für Mac, Setup-EXE für Windows) unter [Releases](../../releases) herunterladen, Anleitung siehe [INSTALLATION.md](INSTALLATION.md).
 
 ## Selbst bauen (macOS)
+Voraussetzung: Node.js 22.12 oder neuer (der Build in GitHub Actions nutzt Node 24).
 ```bash
-npm ci           # installiert genau die Stände aus package-lock.json
-npm start        # zum Ausprobieren
-npm run dist     # baut dist/Schwaerzen-<version>.dmg
+npm ci --ignore-scripts   # installiert genau die Stände aus package-lock.json, ohne Install-Skripte
+npm start                 # zum Ausprobieren; lädt beim ersten Start das Electron-Binary
+npm run dist              # baut dist/Schwaerzen-<version>.dmg
 ```
 
 ## Neue Version veröffentlichen
@@ -19,7 +20,7 @@ GitHub Actions baut DMG (Mac) und Setup-EXE (Windows) und hängt beide an das Re
 - `app/index.html` – die komplette App (Oberfläche, Erkennung, Export)
 - `app/shim.js` – lokale Schnittstellen für Speichern, Menü und Systemwerkzeuge (`desktop.tools`)
 - `app/vendor/` – pdf.js 3.11.174 und jsPDF 2.5.1 (mitgeliefert, kein CDN)
-- `main.js`, `preload.js` – Electron-Fenster (Oberfläche in der Chromium-Sandbox, ohne Datei- und Prozesszugriff), Speichern-Dialog, Menü; `preload.js` reicht Texterkennung, Namenserkennung und HEIC per IPC an den Main-Prozess weiter
+- `main.js`, `preload.js` – Electron-Fenster (Oberfläche in der Chromium-Sandbox, ohne Datei- und Prozesszugriff), Speichern-Dialog, Menü, Netzwerksperre, keine Berechtigungen für Webinhalte; `preload.js` reicht Texterkennung, Namenserkennung und HEIC per IPC an den Main-Prozess weiter
 - `native-tools.js` – die Systemwerkzeuge im Main-Prozess: `osascript` (Vision/NaturalLanguage) und `sips` auf dem Mac bzw. `powershell.exe` (Windows.Media.Ocr) unter Windows, mit Eingabeprüfung und eigenem Temp-Verzeichnis je Aufruf; Tests: `npm test`
 - `selftest.js` – Selbsttest der gepackten App (`--selftest=<ergebnisdatei>`, läuft im Build auf Mac und Windows)
 - `scripts/ocr-mac.js` – Mac-Helper für Texterkennung und Namenserkennung (im Build unter `helpers/`)

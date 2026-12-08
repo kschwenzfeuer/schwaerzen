@@ -1,6 +1,7 @@
 # Schwärzen installieren
 
 ## Mac
+Voraussetzung: macOS 13 (Ventura) oder neuer.
 1. **Schwaerzen-….dmg** herunterladen (unten bei „Assets“) und doppelklicken.
 2. **Schwaerzen** in den Ordner **Programme** ziehen.
 3. Beim **ersten Start** meldet macOS, dass Apple die App nicht prüfen konnte (die App ist nicht über ein kostenpflichtiges Apple-Entwicklerkonto signiert):

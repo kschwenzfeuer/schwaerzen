@@ -5,7 +5,8 @@
 // Fehler bricht ab), alle späteren Schritte nur ohne fertiges Release, GH_TOKEN bei jedem gh-Aufruf, SHA256SUMS samt
 // Mac-Befehl aus INSTALLATION.md, actions/attest per SHA, erst Draft mit allen Assets, dann veröffentlichen. Dazu der
 // Selbsttest der gepackten App in den Build-Jobs (nach dem Bauen, vor dem Upload, mit Zeitlimit; Mac-Schritt mit einer
-// Attrappe der App ausgeführt; PowerShell-Skripte davor im Job windows legen kein schwaerzen-* im Temp-Ordner an).
+// Attrappe der App ausgeführt; PowerShell-Skripte davor im Job windows legen kein schwaerzen-* im Temp-Ordner an) und
+// Node 24 in beiden Build-Jobs.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -111,6 +112,13 @@ for (const [name, job] of Object.entries(wf.jobs)) {
       check(s.env && s.env.GH_TOKEN === '${{ github.token }}', `Job ${name}, Schritt „${label(s)}“: ruft gh auf, \`env: GH_TOKEN: \${{ github.token }}\` fehlt`);
     }
   }
+}
+
+// Node in den Build-Jobs: genau ein actions/setup-node mit node-version 24 (Electron 45 verlangt Node ≥ 22.12).
+for (const job of ['mac', 'windows']) {
+  const setup = ((wf.jobs[job] && wf.jobs[job].steps) || []).filter((s) => /^actions\/setup-node@/.test(s.uses || ''));
+  const versions = setup.map((s) => String((s.with || {})['node-version']));
+  check(versions.length === 1 && versions[0] === '24', `Job ${job}: actions/setup-node mit node-version: 24 erwartet (${versions.join(', ') || 'fehlt'})`);
 }
 
 // Dieser Test läuft im Build-Job mac vor npm ci, damit jede Änderung an release.yml im PR auffällt.

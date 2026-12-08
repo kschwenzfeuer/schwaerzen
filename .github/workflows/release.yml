@@ -21,9 +21,10 @@ jobs:
         shell: bash
         run: |
           ! git config --get-regexp '^http\..*\.extraheader'
+      # Node 24: Electron 45 verlangt Node ≥ 22.12 (npm test läuft lokal auch mit 22.12)
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
       # Tests (node --test) samt Texterkennung, Namenserkennung und HEIC mit den echten Systemwerkzeugen; meldet macOS
       # kein Namensmodell (NameType) für Deutsch, gilt die Namenserkennung als übersprungen (Diagnose im Test-Log)
       - name: Tests
@@ -79,9 +80,10 @@ jobs:
         shell: bash
         run: |
           ! git config --get-regexp '^http\..*\.extraheader'
+      # Node 24: Electron 45 verlangt Node ≥ 22.12 (npm test läuft lokal auch mit 22.12)
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
       # Tests (node --test) samt Windows-Texterkennung; fehlt sie auf dem Runner, gilt der Test als übersprungen
       - name: Tests
         run: npm test

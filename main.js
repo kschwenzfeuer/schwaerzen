@@ -1,5 +1,5 @@
 // Schwärzen – eigenständige Mac-App (Electron). Alles läuft lokal, es gibt keine Netzwerkzugriffe.
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, nativeTheme, session } = require('electron');
 const isMac = process.platform === 'darwin';
 const path = require('path');
 const fs = require('fs');
@@ -35,9 +35,11 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https:/.test(url)) shell.openExternal(url); } });
 }
 
-// Keine Verbindungen ins Internet
+// Keine Verbindungen ins Internet: jede Anfrage jeder Session außer lokalen Schemes wird abgebrochen. Filter ausdrücklich
+// <all_urls> (seit Electron 35 die Schreibweise für „alle URLs“, gilt für jedes Scheme; ohne Filter setzt Electron
+// dasselbe ein).
 app.on('web-contents-created', (_e, wc) => {
-  wc.session.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|blob|devtools|chrome-extension):/.test(d.url) }));
+  wc.session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (d, cb) => cb({ cancel: !/^(file|data|blob|devtools|chrome-extension):/.test(d.url) }));
 });
 
 ipcMain.handle('save', async (e, name, data) => {
@@ -70,6 +72,11 @@ for (const [channel, run] of [['tools:ocr', b => tools.ocr(b)], ['tools:ner', t 
 }
 
 app.whenReady().then(() => {
+  // Keine Berechtigungen für Webinhalte (Kamera, Mikrofon, Bildschirm, Standort, Mitteilungen, Zwischenablage-API, …):
+  // Anfragen und Prüfungen werden abgelehnt, bevor das erste Fenster lädt. Einfügen (paste-Ereignis), Drag-and-drop,
+  // Öffnen und Speichern brauchen keine.
+  session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
   tools.sweep();
   createWindow();
   if (SELFTEST) runSelftest({ app, BrowserWindow, win, tools, file: SELFTEST });
