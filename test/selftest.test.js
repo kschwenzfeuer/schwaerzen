@@ -1,7 +1,7 @@
 // Tests für selftest.js (Selbsttest der gepackten App): `npm test` (node --test). Der Schalter --selftest=<datei>, das
-// eingebettete PDF, die Auswertung jeder Prüfung (ok, fail, skip), der Code für die App-Seite (vm-Kontext mit Attrappen
-// für claude.use, Canvas und pdf.js) und der Ablauf mit Attrappen für app, BrowserWindow und das App-Fenster:
-// Ergebnisdatei, Exit-Code, Zeitüberschreitungen. Ob die Prüfungen in echtem Electron greifen,
+// eingebettete PDF und Testbild, die Auswertung jeder Prüfung (ok, fail, skip), der Code für die App-Seite (vm-Kontext
+// mit Attrappen für claude.use, Canvas, pdf.js, navigator.permissions, window.open, Image und location) und der Ablauf
+// mit Attrappen für app, BrowserWindow und das App-Fenster: Ergebnisdatei, Exit-Code, Zeitüberschreitungen. Ob die Prüfungen in echtem Electron greifen,
 // zeigt der Lauf an der gepackten App (release.yml; lokal: CLAUDE.md, Abschnitt Entwickeln).
 'use strict';
 const test = require('node:test');
@@ -10,6 +10,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
+const zlib = require('zlib');
+const { pathToFileURL } = require('url');
 const { EventEmitter } = require('events');
 const st = require('../selftest');
 
@@ -19,6 +21,8 @@ const ALL = ['Language', 'Script', 'TokenType', 'NameType'];
 const BASIC = ['Language', 'Script', 'TokenType'];
 const BLOCKED = Object.assign(new Error("ERR_BLOCKED_BY_CLIENT (-20) loading 'http://example.invalid/'"), { code: 'ERR_BLOCKED_BY_CLIENT', errno: -20 });
 const NOT_RESOLVED = Object.assign(new Error('ERR_NAME_NOT_RESOLVED (-105)'), { code: 'ERR_NAME_NOT_RESOLVED', errno: -105 });
+const APP_URL = 'file:///Applications/Schwaerzen.app/Contents/Resources/app.asar/app/index.html';
+const DENIED = { geolocation: 'denied', notifications: 'denied' };
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'selftest-test-'));
@@ -51,6 +55,36 @@ test('onePagePdf: eine Seite, Querverweistabelle mit echten Offsets', () => {
   });
   const stream = pdf.match(/<< \/Length (\d+) >>\nstream\n([^\n]*)\nendstream/);
   assert.equal(Number(stream[1]), stream[2].length);
+});
+
+// CRC-32 (PNG, zlib) ohne zlib.crc32, das es erst ab Node 20.15/22.2 gibt
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = (bytes) => {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+test('PROBE_PNG: gültiges PNG (Signatur, Chunks mit CRC, 1×1 RGB, IDAT entpackbar)', () => {
+  const png = st.PROBE_PNG;
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunks = [];
+  for (let at = 8; at < png.length;) {
+    const len = png.readUInt32BE(at);
+    const type = png.toString('latin1', at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + len);
+    assert.equal(png.readUInt32BE(at + 8 + len), crc32(png.subarray(at + 4, at + 8 + len)), `CRC ${type}`);
+    chunks.push([type, data]);
+    at += 12 + len;
+  }
+  assert.deepEqual(chunks.map((c) => c[0]), ['IHDR', 'IDAT', 'IEND']);
+  const ihdr = chunks[0][1];
+  assert.deepEqual([ihdr.readUInt32BE(0), ihdr.readUInt32BE(4), ihdr[8], ihdr[9], ihdr[10], ihdr[11], ihdr[12]], [1, 1, 8, 2, 0, 0, 0]);
+  assert.deepEqual([...zlib.inflateSync(chunks[1][1])], [0, 255, 255, 255], 'Filter 0, ein weißes Pixel');
 });
 
 test('nerVerdict: Treffer ok; ohne Treffer skip nur bei Deutsch mit TokenType ohne NameType', () => {
@@ -114,6 +148,62 @@ test('Auswertung: Brücke, Sandbox, Texterkennung, HEIC, pdf.js, Netzwerk, Temp'
 
   assert.deepEqual(st.evalTemp([], '/tmp'), { status: 'ok', detail: 'kein schwaerzen-*-Verzeichnis in /tmp' });
   assert.deepEqual(st.evalTemp(['schwaerzen-abc'], '/tmp'), { status: 'fail', detail: 'übrig in /tmp: schwaerzen-abc' });
+});
+
+test('Auswertung: Berechtigungen, window.open, fremde Datei als Bild, Navigation', () => {
+  assert.deepEqual(st.PERMISSIONS, ['geolocation', 'notifications']);
+  assert.deepEqual(st.evalPermissions(DENIED), { status: 'ok', detail: 'navigator.permissions.query – geolocation: denied, notifications: denied' });
+  for (const bad of [{ geolocation: 'granted', notifications: 'denied' }, { geolocation: 'denied', notifications: 'prompt' },
+    { geolocation: 'denied' }, { geolocation: 'Fehler: x', notifications: 'denied' }, {}, null, 'denied']) {
+    assert.equal(st.evalPermissions(bad).status, 'fail', JSON.stringify(bad));
+  }
+  assert.match(st.evalPermissions({ geolocation: 'granted', notifications: 'denied' }).detail, /^erwartet überall denied – geolocation: granted, notifications: denied$/);
+
+  assert.deepEqual(st.evalPopup({ page: ['null', 'null'], created: 0, extra: 0 }), { status: 'ok', detail: 'window.open 2× null, kein neues Fenster' });
+  for (const [bad, re] of [[{ page: ['window', 'null'], created: 0, extra: 0 }, /window\.open lieferte \["window","null"\]/],
+    [{ page: ['null', 'Fehler: x'], created: 0, extra: 0 }, /erwartet null/], [{ page: [], created: 0, extra: 0 }, /erwartet null/],
+    [{ page: null, created: 0, extra: 0 }, /erwartet null/], [{ page: ['null'], created: 1, extra: 0 }, /1× did-create-window/],
+    [{ page: ['null'], created: 0, extra: 2 }, /2 zusätzliche Fenster/]]) {
+    const r = st.evalPopup(bad);
+    assert.equal(r.status, 'fail', JSON.stringify(bad));
+    assert.match(r.detail, re);
+  }
+
+  const url = 'file:///tmp/selbsttest-probe-1.png';
+  assert.deepEqual(st.evalLocalFile({ url, file: 'error', data: 'load' }), { status: 'ok', detail: `${url}: onerror; dieselben Bytes als data:-URL geladen` });
+  assert.deepEqual(st.evalLocalFile({ url, file: 'load', data: 'load' }), { status: 'fail', detail: `${url}: load, erwartet error` });
+  assert.deepEqual(st.evalLocalFile({ url, file: 'timeout', data: 'load' }), { status: 'fail', detail: `${url}: timeout, erwartet error` });
+  // ohne geladenes Kontrollbild sagt onerror nichts über die Sperre
+  assert.deepEqual(st.evalLocalFile({ url, file: 'error', data: 'error' }), { status: 'fail', detail: 'Testbild als data:-URL: error, erwartet load' });
+
+  const doc = { url: APP_URL, timeOrigin: 1700000000000.25 };
+  const nav = { target: url, seen: [{ url, prevented: true }], before: doc, after: { ...doc } };
+  assert.deepEqual(st.evalNavigation(nav), { status: 'ok', detail: `${url}: will-navigate verhindert, App-Seite unverändert` });
+  assert.deepEqual(st.evalNavigation({ ...nav, seen: [] }), { status: 'fail', detail: 'will-navigate kam nicht' });
+  assert.deepEqual(st.evalNavigation({ ...nav, seen: [{ url, prevented: false }] }), { status: 'fail', detail: `will-navigate nicht verhindert (${url})` });
+  for (const after of [{ ...doc, timeOrigin: 1700000000999 }, { ...doc, url }, null]) {
+    const r = st.evalNavigation({ ...nav, after });
+    assert.equal(r.status, 'fail');
+    assert.match(r.detail, /^App-Seite ersetzt \(vorher /);
+  }
+});
+
+test('withProbeFile: PNG im Temp-Ordner ohne schwaerzen-, danach gelöscht – auch bei Fehler', async (t) => {
+  const root = tmpDir(t);
+  let seen = null;
+  const r = await st.withProbeFile(root, async (file) => {
+    seen = file;
+    assert.equal(path.dirname(file), root);
+    assert.match(path.basename(file), /^selbsttest-probe-\d+-[0-9a-f]{12}\.png$/);
+    assert.ok(!path.basename(file).startsWith('schwaerzen-'));
+    assert.deepEqual(fs.readFileSync(file), st.PROBE_PNG);
+    assert.ok(pathToFileURL(file).href.startsWith('file:///'));
+    return 'fertig';
+  });
+  assert.equal(r, 'fertig');
+  assert.equal(fs.existsSync(seen), false);
+  await assert.rejects(st.withProbeFile(root, async () => { throw new Error('kaputt'); }), /kaputt/);
+  assert.deepEqual(fs.readdirSync(root), []);
 });
 
 test('leftoverDirs: nur schwaerzen-*-Verzeichnisse, keine Dateien mit dem Präfix', (t) => {
@@ -229,13 +319,59 @@ test('pagePdf: eigener PDFWorker, Text, Rendern, Web Worker erkannt; Worker imme
   assert.match(r.error, /PDFWorker/);
 });
 
+test('pagePermissions: navigator.permissions.query je Name, Fehler als Text', async () => {
+  const asked = [];
+  const navigator = { permissions: { query: async (d) => { asked.push(d); if (d.name === 'kaputt') throw new TypeError('unbekannt'); return { state: 'denied' }; } } };
+  const r = await vm.runInNewContext(st.inPage(st.pagePermissions, [...st.PERMISSIONS, 'kaputt']), { navigator });
+  assert.deepEqual(plain(r), { ...DENIED, kaputt: 'Fehler: unbekannt' });
+  assert.deepEqual(plain(asked), [{ name: 'geolocation' }, { name: 'notifications' }, { name: 'kaputt' }]);
+  // ohne navigator.permissions: Fehler je Name, keine Exception
+  assert.match((await vm.runInNewContext(st.inPage(st.pagePermissions, ['geolocation']), { navigator: {} })).geolocation, /^Fehler: /);
+});
+
+test('pagePopup: eigene Seite und about:blank, null bleibt null, ein Fenster wird geschlossen', () => {
+  const opened = [];
+  const closed = [];
+  const run = (open) => plain(vm.runInNewContext(st.inPage(st.pagePopup), { location: { href: APP_URL }, window: { open } }));
+  assert.deepEqual(run((url, target) => { opened.push([url, target]); return null; }), ['null', 'null']);
+  assert.deepEqual(opened, [[APP_URL, '_blank'], ['about:blank', '_blank']]);
+  assert.deepEqual(run((url) => ({ close: () => closed.push(url) })), ['window', 'window']);
+  assert.deepEqual(closed, [APP_URL, 'about:blank']);
+  assert.deepEqual(run(() => { throw new Error('verboten'); }), ['Fehler: verboten', 'Fehler: verboten']);
+});
+
+test('pageImages: Bild ohne Einfügen ins Dokument, load/error/timeout je URL', async () => {
+  class Image {
+    set src(url) {
+      this.url = url;
+      // Mikrotask: kommt sicher vor jedem Timer, auch auf einem ausgelasteten Runner
+      if (url.startsWith('data:')) queueMicrotask(() => this.onload());
+      else if (url.startsWith('file:')) queueMicrotask(() => this.onerror());
+    }
+  }
+  const r = await vm.runInNewContext(st.inPage(st.pageImages, ['file:///tmp/x.png', 'data:image/png;base64,AA==', 'blob:haengt'], 20),
+    { Image, setTimeout, clearTimeout });
+  assert.deepEqual(plain(r), ['error', 'load', 'timeout']);
+  assert.doesNotMatch(st.pageImages.toString(), /appendChild|document\./);
+});
+
+test('pageDocument und pageNavigate: URL und timeOrigin des Dokuments, Navigation per location.href', () => {
+  const location = { href: APP_URL };
+  const ctx = { location, performance: { timeOrigin: 1234.5 } };
+  assert.deepEqual(plain(vm.runInNewContext(st.inPage(st.pageDocument), ctx)), { url: APP_URL, timeOrigin: 1234.5 });
+  assert.equal(vm.runInNewContext(st.inPage(st.pageNavigate, 'file:///tmp/x.png'), ctx), true);
+  assert.equal(location.href, 'file:///tmp/x.png');
+});
+
 // ---------- Ablauf mit Attrappen ----------
 // Die Seite antwortet je nach Prüfung (Funktionsname im Code für executeJavaScript); jeder Code muss sich kompilieren
 // lassen, pageBridge läuft wirklich (vm) gegen eine Attrappe von window.__native.
 // webPreferences: was webContents.getLastWebPreferences() des App-Fensters liefert; leftovers: Verzeichnisse, files:
-// Dateien im Temp-Ordner.
+// Dateien im Temp-Ordner. guard: der will-navigate-Handler aus main.js (verhindert jede Navigation); navigates: ob
+// pageNavigate will-navigate auslöst wie Electron bei location.href.
+const DOC = { url: APP_URL, timeOrigin: 1700000000000.25 };
 function harness(t, { platform = 'darwin', page = {}, metrics, sandboxed = true, enableSandbox = true, webPreferences = { sandbox: true },
-  loadError = BLOCKED, leftovers = [], files = [], nl = { os: OS, de: ALL, en: ALL }, ...opts } = {}) {
+  loadError = BLOCKED, leftovers = [], files = [], nl = { os: OS, de: ALL, en: ALL }, guard = true, navigates = true, ...opts } = {}) {
   const dir = tmpDir(t);
   const tmpRoot = path.join(dir, 'tmp');
   fs.mkdirSync(tmpRoot);
@@ -243,31 +379,50 @@ function harness(t, { platform = 'darwin', page = {}, metrics, sandboxed = true,
   for (const n of files) fs.writeFileSync(path.join(tmpRoot, n), 'x');
   const file = path.join(dir, 'ergebnis.json');
   const calls = [];
+  const gestures = [];
+  const navigations = [];
   const native = Object.fromEntries(st.BRIDGE_KEYS.map((k) => [k, () => platform]));
+  const wc = new EventEmitter();
+  // Electrons Event für will-navigate: url, preventDefault(), defaultPrevented
+  const navigate = (url) => {
+    const e = { url, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    navigations.push(e);
+    wc.emit('will-navigate', e);
+  };
   const answers = {
     ocr: { lines: ['Sehr geehrte Frau Petra Müller,', 'Ihre Kundennummer 4471-208-93.', 'Thomas Krüger, Stadtwerke Köln GmbH'] },
     ner: { ents: [[19, 31, 'PersonalName']] },
     heic: { error: 'Keine HEIC-Datei' },
     pagePdf: { pages: 1, text: 'Petra Mueller', dark: 500, webWorker: true },
+    pagePermissions: { ...DENIED },
+    pagePopup: ['null', 'null'],
+    pageImages: ['error', 'load'],
+    pageDocument: DOC,
+    pageNavigate: async (url) => { if (navigates) navigate(url); return true; },
     ...page,
   };
-  const wc = new EventEmitter();
   wc.getOSProcessId = () => 4242;
   wc.getLastWebPreferences = () => webPreferences;
-  wc.executeJavaScript = (code) => {
+  wc.executeJavaScript = (code, userGesture) => {
     new vm.Script(code); // wirft bei Syntaxfehlern
     const name = code.match(/^\((?:async )?function (\w+)/)[1];
     const args = JSON.parse(`[${code.slice(code.lastIndexOf('})(') + 3, -1)}]`);
     calls.push([name, ...args]);
+    if (userGesture) gestures.push(name);
     if (name === 'pageBridge') return Promise.resolve(vm.runInNewContext(code, { window: { __native: page.native === undefined ? native : page.native } }));
     const a = answers[name === 'pageTool' ? args[0] : name];
-    return typeof a === 'function' ? a(...args) : Promise.resolve(a);
+    return typeof a === 'function' ? Promise.resolve().then(() => a(...args)) : Promise.resolve(a);
   };
+  if (guard) wc.on('will-navigate', (e) => e.preventDefault());
+  const win = { webContents: wc, isDestroyed: () => false };
+  const windows = new Set([win]);
   const probes = [];
   class BrowserWindow {
-    constructor(o) { this.options = o; this.destroyed = false; probes.push(this); }
+    constructor(o) { this.options = o; this.destroyed = false; probes.push(this); windows.add(this); }
     loadURL(url) { this.url = url; return loadError ? Promise.reject(loadError) : Promise.resolve(); }
-    destroy() { this.destroyed = true; }
+    destroy() { this.destroyed = true; windows.delete(this); }
+    isDestroyed() { return this.destroyed; }
+    static getAllWindows() { return [...windows]; }
   }
   const app = {
     exits: [],
@@ -277,8 +432,9 @@ function harness(t, { platform = 'darwin', page = {}, metrics, sandboxed = true,
     exit(code) { this.exits.push(code); },
   };
   const tools = { disposed: 0, dispose() { this.disposed++; } };
-  const run = st.runSelftest({ app, BrowserWindow, win: { webContents: wc }, tools, file, platform, tmpRoot, querySchemes: async () => nl, ...opts });
-  return { run, wc, app, tools, file, calls, probes, tmpRoot };
+  const run = st.runSelftest({ app, BrowserWindow, win, tools, file, platform, tmpRoot, querySchemes: async () => nl,
+    imageWait: 20, navigationWait: 30, settle: 1, ...opts });
+  return { run, wc, app, tools, file, calls, gestures, navigations, probes, windows, BrowserWindow, tmpRoot };
 }
 const statuses = (report) => Object.fromEntries(report.checks.map((c) => [c.name, c.status]));
 
@@ -299,7 +455,8 @@ test('runSelftest: alle Prüfungen ok (macOS) – Ergebnisdatei, Exit-Code 0, We
   for (const c of report.checks) assert.ok(typeof c.detail === 'string' && c.detail, c.name);
   assert.match(report.checks.find((c) => c.name === 'ner').detail, /^1 Treffer – macOS Version 27\.2/);
   // Texterkennung mit den drei Zeilen, Namenserkennung mit dem Testsatz, HEIC mit einem umbenannten JPEG, pdf.js mit dem PDF
-  assert.deepEqual(h.calls.map((c) => (c[0] === 'pageTool' ? c[1] : c[0])), ['pageBridge', 'ocr', 'ner', 'heic', 'pagePdf']);
+  assert.deepEqual(h.calls.map((c) => (c[0] === 'pageTool' ? c[1] : c[0])), ['pageBridge', 'ocr', 'ner', 'heic', 'pagePdf',
+    'pagePermissions', 'pagePopup', 'pageImages', 'pageDocument', 'pageNavigate', 'pageDocument']);
   assert.deepEqual(h.calls[1][2], st.OCR_LINES);
   assert.equal(h.calls[2][2], st.NER_TEXT);
   assert.deepEqual(h.calls[3][2].slice(0, 3), [0xff, 0xd8, 0xff]);
@@ -310,6 +467,27 @@ test('runSelftest: alle Prüfungen ok (macOS) – Ergebnisdatei, Exit-Code 0, We
   assert.equal(h.probes[0].options.show, false);
   assert.equal(h.probes[0].options.webPreferences.preload, undefined);
   assert.equal(h.probes[0].destroyed, true);
+  // Berechtigungen: geolocation und notifications; window.open mit Nutzergeste (sonst könnte der Popup-Blocker der
+  // Grund für null sein), nur dort
+  assert.deepEqual(h.calls[5][1], st.PERMISSIONS);
+  assert.deepEqual(h.gestures, ['pagePopup']);
+  // Bild: das Testbild aus dem Temp-Ordner als file:-URL, dieselben Bytes als data:-URL
+  const [images, wait] = h.calls[7].slice(1);
+  assert.equal(wait, 20);
+  assert.match(images[0], /^file:\/\/\/.*\/selbsttest-probe-\d+-[0-9a-f]{12}\.png$/);
+  assert.equal(images[0], pathToFileURL(path.join(h.tmpRoot, decodeURIComponent(images[0].split('/').pop()))).href);
+  assert.equal(images[1], `data:image/png;base64,${st.PROBE_PNG.toString('base64')}`);
+  // Navigation: auf ein eigenes Testbild (fremde file:-URL), will-navigate vom Handler verhindert
+  const target = h.calls[9][1];
+  assert.match(target, /^file:\/\/\/.*\/selbsttest-probe-\d+-[0-9a-f]{12}\.png$/);
+  assert.notEqual(target, images[0], 'je Prüfung ein eigenes Testbild');
+  assert.deepEqual(h.navigations.map((e) => [e.url, e.defaultPrevented]), [[target, true]]);
+  assert.match(report.checks.find((c) => c.name === 'navigation').detail, /will-navigate verhindert, App-Seite unverändert$/);
+  // Testbilder gelöscht, Listener entfernt, keine Fenster dazugekommen
+  assert.deepEqual(fs.readdirSync(h.tmpRoot), []);
+  assert.equal(h.wc.listenerCount('will-navigate'), 1, 'nur noch der Handler aus main.js');
+  assert.equal(h.wc.listenerCount('did-create-window'), 0);
+  assert.equal(h.windows.size, 1);
 });
 
 test('runSelftest: Windows – Namenserkennung und HEIC skip, Texterkennung ohne Sprachpaket skip', async (t) => {
@@ -317,9 +495,11 @@ test('runSelftest: Windows – Namenserkennung und HEIC skip, Texterkennung ohne
   h.wc.emit('did-finish-load');
   const { code, report } = await h.run;
   assert.equal(code, 0);
-  assert.deepEqual(statuses(report), { bridge: 'ok', sandbox: 'ok', ocr: 'skip', ner: 'skip', heic: 'skip', pdfjs: 'ok', network: 'ok', temp: 'ok' });
+  assert.deepEqual(statuses(report), { bridge: 'ok', sandbox: 'ok', ocr: 'skip', ner: 'skip', heic: 'skip', pdfjs: 'ok', network: 'ok',
+    permissions: 'ok', popup: 'ok', localfile: 'ok', navigation: 'ok', temp: 'ok' });
   assert.equal(report.checks.find((c) => c.name === 'ner').detail, 'nur unter macOS');
-  assert.deepEqual(h.calls.map((c) => (c[0] === 'pageTool' ? c[1] : c[0])), ['pageBridge', 'ocr', 'pagePdf']);
+  assert.deepEqual(h.calls.map((c) => (c[0] === 'pageTool' ? c[1] : c[0])), ['pageBridge', 'ocr', 'pagePdf', 'pagePermissions', 'pagePopup',
+    'pageImages', 'pageDocument', 'pageNavigate', 'pageDocument']);
 });
 
 test('runSelftest: Namenserkennung ohne Treffer – skip nur ohne deutsches NameType, Diagnose im Ergebnis', async (t) => {
@@ -358,6 +538,15 @@ test('runSelftest: ein fail ergibt Exit-Code 1, die übrigen Prüfungen laufen w
     [{ loadError: null }, 'network'],
     [{ leftovers: ['schwaerzen-x1'] }, 'temp'],
     [{ page: { ocr: () => Promise.reject(new Error('Script failed to execute')) } }, 'ocr'],
+    // ohne setPermissionCheckHandler meldet Electron granted
+    [{ page: { pagePermissions: { geolocation: 'granted', notifications: 'granted' } } }, 'permissions'],
+    [{ page: { pagePermissions: { geolocation: 'denied', notifications: 'granted' } } }, 'permissions'],
+    [{ page: { pagePopup: ['window', 'null'] } }, 'popup'],
+    [{ page: { pageImages: ['load', 'load'] } }, 'localfile'],
+    [{ page: { pageImages: ['error', 'error'] } }, 'localfile'],
+    // kein will-navigate-Handler in main.js: der Selbsttest verhindert selbst, meldet aber fail
+    [{ guard: false }, 'navigation'],
+    [{ navigates: false }, 'navigation'],
   ];
   for (const [opts, failing] of cases) {
     const h = harness(t, opts);
@@ -371,6 +560,47 @@ test('runSelftest: ein fail ergibt Exit-Code 1, die übrigen Prüfungen laufen w
     assert.deepEqual(Object.keys(s).filter((k) => s[k] !== 'ok'), [failing], JSON.stringify(report.checks));
     assert.deepEqual(JSON.parse(fs.readFileSync(h.file, 'utf8')), report);
   }
+});
+
+test('runSelftest: window.open öffnet trotzdem ein Fenster – fail, das Fenster wird wieder zerstört', async (t) => {
+  const h = harness(t, { page: { pagePopup: () => {
+    const w = new h.BrowserWindow({});
+    h.wc.emit('did-create-window', w, { url: APP_URL });
+    return ['window', 'null'];
+  } } });
+  h.wc.emit('did-finish-load');
+  const { code, report } = await h.run;
+  assert.equal(code, 1);
+  assert.deepEqual(report.checks.find((c) => c.name === 'popup'),
+    { name: 'popup', status: 'fail', detail: 'window.open lieferte ["window","null"], erwartet null; 1× did-create-window; 1 zusätzliche Fenster' });
+  assert.equal(h.probes.at(-1).destroyed, true);
+  assert.equal(h.windows.size, 1, 'nur noch das App-Fenster');
+  assert.equal(statuses(report).navigation, 'ok', 'die übrigen Prüfungen laufen');
+});
+
+test('runSelftest: Navigation – ohne Handler verhindert der Selbsttest selbst (fail), ersetzte Seite und ausbleibendes will-navigate fail', async (t) => {
+  let h = harness(t, { guard: false });
+  h.wc.emit('did-finish-load');
+  let { code, report } = await h.run;
+  assert.equal(code, 1);
+  const target = h.calls.find((c) => c[0] === 'pageNavigate')[1];
+  assert.deepEqual(report.checks.find((c) => c.name === 'navigation'), { name: 'navigation', status: 'fail', detail: `will-navigate nicht verhindert (${target})` });
+  assert.deepEqual(h.navigations.map((e) => e.defaultPrevented), [true], 'vom Selbsttest verhindert, die App-Seite bleibt');
+  assert.equal(h.wc.listenerCount('will-navigate'), 0);
+
+  let n = 0;
+  h = harness(t, { page: { pageDocument: () => ({ ...DOC, timeOrigin: DOC.timeOrigin + n++ }) } });
+  h.wc.emit('did-finish-load');
+  ({ code, report } = await h.run);
+  assert.equal(code, 1);
+  assert.match(report.checks.find((c) => c.name === 'navigation').detail, /^App-Seite ersetzt \(vorher \{"url":"file:\/\/\/Applications\/.*"timeOrigin":1700000000000\.25\}, nachher .*1700000000001\.25\}\)$/);
+
+  h = harness(t, { navigates: false });
+  h.wc.emit('did-finish-load');
+  ({ code, report } = await h.run);
+  assert.equal(code, 1);
+  assert.deepEqual(report.checks.find((c) => c.name === 'navigation'), { name: 'navigation', status: 'fail', detail: 'will-navigate kam nicht' });
+  assert.deepEqual(fs.readdirSync(h.tmpRoot), [], 'Testbild auch bei fail gelöscht');
 });
 
 test('runSelftest: Temp-Prüfung – Dateien mit dem Präfix (andere Build-Schritte) sind ok, Verzeichnisse fail', async (t) => {

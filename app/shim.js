@@ -26,6 +26,8 @@
       const buf = data instanceof Blob ? await data.arrayBuffer() : typeof data === 'string' ? new TextEncoder().encode(data).buffer : data;
       const r = await N.save(filename, new Uint8Array(buf));
       if (r && r.canceled) throw { code: 'declined', message: 'Abgebrochen' };
+      // Main-Prozess: { ok: true, path } bzw. { error } (z. B. zu groß, nicht erlaubt) → Exception mit der Meldung
+      if (!r || r.ok !== true) throw new Error((r && r.error) || 'Keine Antwort beim Speichern');
       return { status: 'saved' };
     }
   };

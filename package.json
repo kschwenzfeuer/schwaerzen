@@ -21,6 +21,7 @@
     "productName": "Schwaerzen",
     "files": [
       "main.js",
+      "main-guards.js",
       "native-tools.js",
       "preload.js",
       "selftest.js",

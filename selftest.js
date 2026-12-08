@@ -1,7 +1,8 @@
 // Selbsttest der ausgelieferten App: `Schwärzen --selftest=<ergebnisdatei>` startet die App wie sonst und prüft nach dem
 // Laden der Seite (did-finish-load) mit festen Prüfungen: Brücke und Sandbox, Texterkennung (unter macOS auch
-// Namenserkennung und Ablehnung falscher HEIC-Bytes) mit den Helpern aus dem Paket, pdf.js mit Worker, Netzwerksperre und
-// Temp-Ordner. Ergebnis als JSON (jede Prüfung ok, fail oder skip), dann app.exit(0) bzw. app.exit(1) bei einem fail.
+// Namenserkennung und Ablehnung falscher HEIC-Bytes) mit den Helpern aus dem Paket, pdf.js mit Worker, Netzwerksperre,
+// abgelehnte Berechtigungen, kein window.open, keine fremde Datei als Bild, keine Navigation und Temp-Ordner. Ergebnis
+// als JSON (jede Prüfung ok, fail oder skip), dann app.exit(0) bzw. app.exit(1) bei einem fail.
 // Läuft im Build an der gepackten App (release.yml, Jobs mac und windows). Kein Netzwerkzugriff außer dem absichtlich
 // blockierten Versuch. Lädt electron nicht selbst (bekommt app und BrowserWindow übergeben), damit sich das Modul mit
 // `node --test` prüfen lässt (test/selftest.test.js).
@@ -9,6 +10,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 
 const SWITCH = '--selftest=';
@@ -21,7 +24,22 @@ const OCR_LINES = ['Sehr geehrte Frau Petra Müller,', 'Ihre Kundennummer 4471-2
 // .invalid löst nie auf: Ohne Sperre scheitert der Versuch an DNS (ERR_NAME_NOT_RESOLVED), mit Sperre vorher.
 const BLOCKED_URL = 'http://example.invalid/';
 const BLOCKED = 'ERR_BLOCKED_BY_CLIENT';
-const CHECKS = ['bridge', 'sandbox', 'ocr', 'ner', 'heic', 'pdfjs', 'network', 'temp'];
+// Mit setPermissionCheckHandler(() => false) liefert jede Abfrage „denied“: In Electron 45 führen alle Wege der
+// Berechtigungsprüfung (GetPermissionResultForCurrentDocument, …WithoutContext, …ForWorker, GetPermissionStatus in
+// shell/browser/electron_permission_manager.cc) über CheckPermissionWithDetails zum Check-Handler. Ohne Handler kämen
+// „granted“ zurück (geolocation unter macOS nur mit dem Schalter --disable-geolocation „denied“).
+const PERMISSIONS = ['geolocation', 'notifications'];
+// Testbild für localfile und navigation: im Temp-Ordner, Name ohne schwaerzen- (die Prüfung temp zählt solche
+// Verzeichnisse), wird danach gelöscht. Ein gültiges PNG (1×1, weiß), damit onerror nur von der Sperre kommen kann:
+// dieselben Bytes als data:-URL müssen laden.
+const PROBE_PREFIX = 'selbsttest-probe-';
+const PROBE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4//8/AAX+Av4zEpUUAAAAAElFTkSuQmCC', 'base64');
+// Wartezeiten: Bild laden, will-navigate nach dem Navigationsversuch, Nachlauf (ein trotzdem geöffnetes Fenster, eine
+// trotzdem begonnene Navigation)
+const IMAGE_WAIT = 10 * 1000;
+const NAVIGATION_WAIT = 5 * 1000;
+const SETTLE = 500;
+const CHECKS = ['bridge', 'sandbox', 'ocr', 'ner', 'heic', 'pdfjs', 'network', 'permissions', 'popup', 'localfile', 'navigation', 'temp'];
 
 const ok = (detail) => ({ status: 'ok', detail });
 const fail = (detail) => ({ status: 'fail', detail });
@@ -146,6 +164,41 @@ function evalNetwork(err) {
   return err.code === BLOCKED ? ok(`${BLOCKED_URL}: ${err.code} (Sperre)`) : fail(`${BLOCKED_URL}: ${err.code || message(err)}, erwartet ${BLOCKED}`);
 }
 
+function evalPermissions(r) {
+  if (!r || typeof r !== 'object') return fail('keine Antwort');
+  const states = PERMISSIONS.map((n) => `${n}: ${r[n]}`).join(', ');
+  return PERMISSIONS.every((n) => r[n] === 'denied') ? ok(`navigator.permissions.query – ${states}`) : fail(`erwartet überall denied – ${states}`);
+}
+
+// window.open muss null liefern (setWindowOpenHandler → deny); kein did-create-window, kein zusätzliches Fenster.
+function evalPopup({ page, created, extra }) {
+  const problems = [];
+  if (!Array.isArray(page) || !page.length || page.some((v) => v !== 'null')) problems.push(`window.open lieferte ${JSON.stringify(page)}, erwartet null`);
+  if (created) problems.push(`${created}× did-create-window`);
+  if (extra) problems.push(`${extra} zusätzliche Fenster`);
+  return problems.length ? fail(problems.join('; ')) : ok(`window.open ${page.length}× null, kein neues Fenster`);
+}
+
+// Das Testbild per file:-URL muss scheitern (Netzwerksperre: nur file: unterhalb von app/), dieselben Bytes als
+// data:-URL müssen laden (sonst sagt onerror nichts über die Sperre).
+function evalLocalFile({ url, file, data }) {
+  if (data !== 'load') return fail(`Testbild als data:-URL: ${data}, erwartet load`);
+  if (file !== 'error') return fail(`${url}: ${file}, erwartet error`);
+  return ok(`${url}: onerror; dieselben Bytes als data:-URL geladen`);
+}
+
+// Navigation auf eine fremde file:-URL: will-navigate kam und war schon verhindert (Handler aus main.js), die App-Seite
+// ist danach dasselbe Dokument (URL und performance.timeOrigin unverändert).
+function evalNavigation({ target, seen, before, after }) {
+  const problems = [];
+  if (!seen || !seen.length) problems.push('will-navigate kam nicht');
+  else if (seen.some((s) => !s.prevented)) problems.push(`will-navigate nicht verhindert (${seen.map((s) => s.url).join(', ')})`);
+  if (!before || !after || before.url !== after.url || before.timeOrigin !== after.timeOrigin) {
+    problems.push(`App-Seite ersetzt (vorher ${JSON.stringify(before)}, nachher ${JSON.stringify(after)})`);
+  }
+  return problems.length ? fail(problems.join('; ')) : ok(`${target}: will-navigate verhindert, App-Seite unverändert`);
+}
+
 // Temp-Verzeichnisse der App: native-tools.js legt je Aufruf ein schwaerzen-*-Verzeichnis an (mkdtemp), ältere
 // Versionen den Ordner schwaerzen-app. Nur Verzeichnisse zählen: Dateien mit dem Präfix legt die App nie an, sie stammen
 // von anderen Programmen im selben Temp-Ordner (z. B. frühere Schritte im Build).
@@ -210,14 +263,74 @@ async function pagePdf(pdf) {
     if (worker) worker.destroy();
   }
 }
+async function pagePermissions(names) {
+  const out = {};
+  for (const name of names) {
+    try {
+      out[name] = (await navigator.permissions.query({ name })).state;
+    } catch (e) {
+      out[name] = `Fehler: ${String((e && e.message) || e)}`;
+    }
+  }
+  return out;
+}
+// mit Nutzergeste ausgeführt (kein Popup-Blocker als Grund); ein trotzdem geöffnetes Fenster wird gleich geschlossen
+function pagePopup() {
+  return [location.href, 'about:blank'].map((url) => {
+    try {
+      const w = window.open(url, '_blank');
+      if (w === null) return 'null';
+      try { w.close(); } catch (_) { /* schon zu */ }
+      return 'window';
+    } catch (e) {
+      return `Fehler: ${String((e && e.message) || e)}`;
+    }
+  });
+}
+// Bilder ohne Einfügen ins Dokument laden (die Oberfläche bleibt unverändert): load, error oder timeout je URL
+function pageImages(urls, wait) {
+  return Promise.all(urls.map((url) => new Promise((resolve) => {
+    const img = new Image();
+    const timer = setTimeout(() => resolve('timeout'), wait);
+    img.onload = () => { clearTimeout(timer); resolve('load'); };
+    img.onerror = () => { clearTimeout(timer); resolve('error'); };
+    img.src = url;
+  })));
+}
+function pageDocument() {
+  return { url: location.href, timeOrigin: performance.timeOrigin };
+}
+function pageNavigate(url) {
+  location.href = url;
+  return true;
+}
 const inPage = (fn, ...args) => `(${fn.toString()})(${args.map((a) => JSON.stringify(a)).join(',')})`;
+
+// Legt das Testbild an (wx: nie eine vorhandene Datei), führt `run(file)` aus und löscht es danach immer.
+async function withProbeFile(tmpRoot, run) {
+  const file = path.join(tmpRoot, `${PROBE_PREFIX}${process.pid}-${crypto.randomBytes(6).toString('hex')}.png`);
+  fs.writeFileSync(file, PROBE_PNG, { flag: 'wx' });
+  try {
+    return await run(file);
+  } finally {
+    fs.rmSync(file, { force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+// wartet auf `promise`, höchstens `ms`
+const within = (promise, ms) => {
+  let timer;
+  return Promise.race([promise, new Promise((r) => { timer = setTimeout(r, ms); })]).finally(() => clearTimeout(timer));
+};
 
 // ---------- Ablauf ----------
 // Führt die Prüfungen nacheinander aus, schreibt `file` und beendet die App (Exit-Code 0 ohne fail, sonst 1). Jede
 // Prüfung hat `checkTimeout` (danach fail, die nächste läuft); nach `timeout` insgesamt oder bei einem Absturz des
-// Renderers: Ergebnis mit dem, was bis dahin feststeht, Rest als fail. `querySchemes` ist für Tests austauschbar.
+// Renderers: Ergebnis mit dem, was bis dahin feststeht, Rest als fail. `querySchemes` und die Wartezeiten sind für Tests
+// austauschbar.
 function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.platform, tmpRoot = os.tmpdir(),
-  timeout = TIMEOUT, checkTimeout = CHECK_TIMEOUT, querySchemes = nlSchemes }) {
+  timeout = TIMEOUT, checkTimeout = CHECK_TIMEOUT, querySchemes = nlSchemes, imageWait = IMAGE_WAIT,
+  navigationWait = NAVIGATION_WAIT, settle = SETTLE }) {
   const wc = win.webContents;
   const results = new Map();
   let finished = false;
@@ -303,6 +416,49 @@ function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.
         probe.destroy();
       }
     });
+    await check('permissions', async () => evalPermissions(await js(pagePermissions, PERMISSIONS)));
+    await check('popup', async () => {
+      const before = new Set(BrowserWindow.getAllWindows());
+      let created = 0;
+      const onCreate = () => { created++; };
+      wc.on('did-create-window', onCreate);
+      try {
+        const page = await wc.executeJavaScript(inPage(pagePopup), true);
+        await delay(settle);
+        return evalPopup({ page, created, extra: BrowserWindow.getAllWindows().filter((w) => !before.has(w)).length });
+      } finally {
+        wc.removeListener('did-create-window', onCreate);
+        for (const w of BrowserWindow.getAllWindows()) if (!before.has(w) && !w.isDestroyed()) w.destroy();
+      }
+    });
+    await check('localfile', () => withProbeFile(tmpRoot, async (probe) => {
+      const url = pathToFileURL(probe).href;
+      const [fromFile, fromData] = await js(pageImages, [url, `data:image/png;base64,${PROBE_PNG.toString('base64')}`], imageWait);
+      return evalLocalFile({ url, file: fromFile, data: fromData });
+    }));
+    await check('navigation', () => withProbeFile(tmpRoot, async (probe) => {
+      const target = pathToFileURL(probe).href;
+      const seen = [];
+      let reached;
+      const attempted = new Promise((r) => { reached = r; });
+      // Läuft nach dem Handler aus main.js (früher registriert) und sieht, ob er verhindert hat; verhindert sonst selbst,
+      // damit die App-Seite für die übrigen Prüfungen bleibt.
+      const spy = (e) => {
+        seen.push({ url: e.url, prevented: e.defaultPrevented === true });
+        if (!e.defaultPrevented) e.preventDefault();
+        reached();
+      };
+      wc.on('will-navigate', spy);
+      try {
+        const before = await js(pageDocument);
+        await js(pageNavigate, target);
+        await within(attempted, navigationWait);
+        await delay(settle);
+        return evalNavigation({ target, seen, before, after: await js(pageDocument) });
+      } finally {
+        wc.removeListener('will-navigate', spy);
+      }
+    }));
     await check('temp', async () => evalTemp(leftoverDirs(tmpRoot), tmpRoot));
     finish();
   })().catch((e) => finish(`Abbruch: ${message(e)}`));
@@ -312,7 +468,8 @@ function runSelftest({ app, BrowserWindow, win, tools, file, platform = process.
 
 module.exports = {
   resultFile, runSelftest, onePagePdf, nlSchemes, describeNl, nerVerdict,
-  evalBridge, evalSandbox, evalOcr, evalHeic, evalPdf, evalNetwork, evalTemp, leftoverDirs,
-  pageBridge, pageTool, pagePdf, inPage,
-  BRIDGE_KEYS, CHECKS, OCR_LINES, NER_TEXT, BLOCKED_URL,
+  evalBridge, evalSandbox, evalOcr, evalHeic, evalPdf, evalNetwork, evalPermissions, evalPopup, evalLocalFile, evalNavigation,
+  evalTemp, leftoverDirs, withProbeFile,
+  pageBridge, pageTool, pagePdf, pagePermissions, pagePopup, pageImages, pageDocument, pageNavigate, inPage,
+  BRIDGE_KEYS, CHECKS, OCR_LINES, NER_TEXT, BLOCKED_URL, PERMISSIONS, PROBE_PREFIX, PROBE_PNG,
 };

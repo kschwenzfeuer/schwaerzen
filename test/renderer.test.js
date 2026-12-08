@@ -16,6 +16,8 @@ const fromDisk = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const reader = (raw) => (f) => raw(f).replace(/\r\n/g, '\n');
 const read = reader(fromDisk);
 const BRIDGE_KEYS = ['platform', 'ocr', 'ner', 'heicToJpeg', 'save', 'menu', 'onMenu'];
+// Objekte aus dem vm-Kontext haben dessen Prototypen: für deepEqual über JSON vergleichen
+const plainOf = (v) => JSON.parse(JSON.stringify(v));
 
 // preload.js wie in der Sandbox: require kennt nur 'electron', es gibt kein Buffer; zeichnet invoke/on auf.
 function loadPreload() {
@@ -41,7 +43,8 @@ function loadPreload() {
 // app/shim.js mit einer Attrappe für window.__native (Antworten wie main.js: { ok: true, result } bzw. { error })
 function loadShim(answers = {}) {
   const calls = [];
-  const N = { platform: () => 'darwin', save: async () => ({ ok: true }), menu: async () => {}, onMenu: () => {} };
+  const N = { platform: () => 'darwin', menu: async () => {}, onMenu: () => {} };
+  N.save = async (name, bytes) => { calls.push(['save', name, bytes]); return 'save' in answers ? answers.save : { ok: true, path: `/Downloads/${name}` }; };
   for (const k of ['ocr', 'ner', 'heicToJpeg']) N[k] = async (input) => { calls.push([k, input]); return answers[k]; };
   const window = { __native: N };
   vm.runInNewContext(read('app/shim.js'), { window, Blob, TextEncoder, Uint8Array }, { filename: 'shim.js' });
@@ -117,6 +120,23 @@ test('app/shim.js: desktop.tools liefert result, { error } wird zur Exception mi
   for (const answer of [undefined, null, {}, { result: lines }, { ok: false }]) {
     const s = loadShim({ ocr: answer });
     await assert.rejects((await s.claude.use('desktop')).tools.ocr(png), /Keine Antwort vom Systemwerkzeug/);
+  }
+});
+
+test('app/shim.js: downloads.save – Bytes an den Main-Prozess, Abbruch als declined, { error } als Exception', async () => {
+  const { claude, calls } = loadShim();
+  const dl = await claude.use('downloads');
+  assert.deepEqual(plainOf(await dl.save({ filename: 'Akte.pdf', data: 'abc' })), { status: 'saved' });
+  assert.equal(calls[0][1], 'Akte.pdf');
+  assert.equal(calls[0][2].constructor.name, 'Uint8Array');
+  assert.deepEqual([...calls[0][2]], [97, 98, 99]);
+  await assert.rejects(loadShim({ save: { canceled: true } }).claude.use('downloads').then((d) => d.save({ filename: 'a.pdf', data: 'x' })),
+    (e) => e.code === 'declined');
+  for (const [answer, msg] of [[{ error: 'Datei zu groß zum Speichern (höchstens 512 MB)' }, 'Datei zu groß zum Speichern (höchstens 512 MB)'],
+    [{ error: 'Nicht erlaubt' }, 'Nicht erlaubt'], [undefined, 'Keine Antwort beim Speichern'], [null, 'Keine Antwort beim Speichern'],
+    [{}, 'Keine Antwort beim Speichern'], [{ ok: false }, 'Keine Antwort beim Speichern']]) {
+    const d = await loadShim({ save: answer }).claude.use('downloads');
+    await assert.rejects(d.save({ filename: 'a.pdf', data: 'x' }), (e) => e.name === 'Error' && e.message === msg, JSON.stringify(answer));
   }
 });
 

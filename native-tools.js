@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
-const { fileURLToPath } = require('url');
+const { fileUrlPath } = require('./main-guards');
 
 const MB = 1024 * 1024;
 const MAX_PNG = 64 * MB;
@@ -234,20 +234,14 @@ function createTools({ platform, helperDir, tmpRoot = os.tmpdir(), spawn = child
 }
 
 // Kommt ein IPC-Aufruf aus dem Hauptframe des App-Fensters, das app/index.html zeigt? Verglichen werden Dateipfade,
-// keine URL-Strings: loadFile baut die URL per url.format und kodiert damit anders als pathToFileURL.
+// keine URL-Strings (fileUrlPath aus main-guards.js: file: ohne Host, „%“ ohne Hex-Ziffern wie bei loadFile).
 function isAppFrame(e, webContents, page, platform = process.platform) {
   try {
     if (!e || !webContents || e.sender !== webContents) return false;
     const frame = e.senderFrame;
     if (!frame || frame !== e.sender.mainFrame) return false;
-    const url = new URL(frame.url);
-    if (url.protocol !== 'file:') return false;
-    url.search = '';
-    url.hash = '';
-    // url.format lässt „%“ im Pfad stehen; ein „%“ ohne zwei Hex-Ziffern bleibt auch in der Frame-URL so
-    // (Chromium wie WHATWG) und würde fileURLToPath scheitern lassen – als %25 kodieren.
-    url.pathname = url.pathname.replace(/%(?![0-9A-Fa-f]{2})/g, '%25');
-    const file = fileURLToPath(url, { windows: platform === 'win32' });
+    const file = fileUrlPath(frame.url, platform);
+    if (file === null) return false;
     return platform === 'win32' ? file.toLowerCase() === page.toLowerCase() : file === page;
   } catch (_) {
     return false;
